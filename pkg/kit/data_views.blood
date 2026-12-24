@@ -1,0 +1,520 @@
+namespace bloodstained_kit
+
+// ---------------------------------------------------------------------------
+// Data Table
+// ---------------------------------------------------------------------------
+
+/// Column descriptor for `draw_data_table`.
+@derive(Eq)
+pub struct TableColumn {
+    pub key: str,
+    pub title: str,
+    pub width: f32,
+    pub align_right: bool,
+    pub sortable: bool,
+}
+
+/// Sortable, selectable data table driven by `bloodstained_headless.TableState`.
+/// Shows sort indicators on the active column, striped/hoverable rows, selection tint,
+/// and an empty-state card when `rows` is empty.
+pub fn draw_data_table<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    columns: [TableColumn],
+    rows: [Vec<str>],
+    state: bloodstained_headless.TableState,
+    pal: bloodstained_themes.Palette,
+    empty_label: str,
+    on_sort: |u64| -> Msg,
+    on_select: |u64| -> Msg,
+) {
+    let frame_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let hdr_row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0),
+        bg: .Some(pal.elevated),
+        border_w: 0.0,
+        ..ui.Style.plain()
+    })
+    let hdr_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let hdr_active_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let row_even_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        bg: .Some(pal.surface),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let row_odd_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        bg: .Some(bloodstained_themes.with_alpha(pal.elevated, 0.55)),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let row_sel_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        bg: .Some(pal.accent_tint),
+        hover_bg: .Some(pal.accent_tint),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.accent, 0.24)),
+        ..ui.Style.plain()
+    })
+    let cell_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let cell_sel_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let empty_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: frame_st }, |mut v| {
+        // Header row
+        v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: hdr_row_st }, |mut v| {
+            for c_ix in 0u64..columns.len() {
+                let col_def = columns[c_ix]
+                let is_sorted = state.sort_col is .Some(sc) && sc == c_ix
+                let w_sz: ui.Sizing = if col_def.width > 0.0 { .Fixed { pt: col_def.width } } else { .Fill }
+                let j: ui.Justify = if col_def.align_right { .End } else { .Start }
+                let t_st = if is_sorted { hdr_active_st } else { hdr_txt_st }
+                let title_text = if is_sorted {
+                    if state.sort_asc { "${col_def.title} ▲" } else { "${col_def.title} ▼" }
+                } else {
+                    col_def.title
+                }
+                v.row_ix(c_ix, ui.Box { w: w_sz, h: .Hug, gap: 4.0, align: .Center, justify: j }, |mut v| {
+                    if col_def.sortable {
+                        v.on_click(on_sort(c_ix))
+                    }
+                    v.text("title", title_text, t_st)
+                })
+            }
+        })
+        draw_divider(mut v, "hdr_rule", pal)
+
+        if rows.is_empty() {
+            let msg_txt = if empty_label.is_empty() { "No rows to display" } else { empty_label }
+            v.row("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(20.0), justify: .Center, align: .Center }, |mut v| {
+                v.text("msg", msg_txt, empty_st)
+            })
+        } else {
+            for r_ix in 0u64..rows.len() {
+                let is_sel = state.selected_row is .Some(sr) && sr == r_ix
+                let r_st = if is_sel {
+                    row_sel_st
+                } else if (r_ix & 1u64) == 0u64 {
+                    row_even_st
+                } else {
+                    row_odd_st
+                }
+                let t_st = if is_sel { cell_sel_st } else { cell_st }
+                v.row_ix(r_ix, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: r_st }, |mut v| {
+                    v.on_click(on_select(r_ix))
+                    let row_cells = rows[r_ix].view_of()
+                    for c_ix in 0u64..columns.len() {
+                        let col_def = columns[c_ix]
+                        let w_sz: ui.Sizing = if col_def.width > 0.0 { .Fixed { pt: col_def.width } } else { .Fill }
+                        let j: ui.Justify = if col_def.align_right { .End } else { .Start }
+                        let val: str = if c_ix < row_cells.len() { row_cells[c_ix] } else { "" }
+                        v.row_ix(c_ix, ui.Box { w: w_sz, h: .Hug, align: .Center, justify: j }, |mut v| {
+                            v.text("cell", val, t_st)
+                        })
+                    }
+                })
+                if r_ix + 1u64 < rows.len() {
+                    draw_divider(mut v, "rule_${r_ix}", pal)
+                }
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tree View
+// ---------------------------------------------------------------------------
+
+/// Flattened visible node entry for `draw_tree`.
+@derive(Eq)
+pub struct TreeItem {
+    pub id: u64,
+    pub depth: u64,
+    pub label: str,
+    pub has_children: bool,
+    pub badge: str,
+}
+
+/// Indented tree list driven by `bloodstained_headless.TreeState` with expand/collapse chevrons,
+/// selection highlight, and optional badge pills.
+pub fn draw_tree<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [TreeItem],
+    state: bloodstained_headless.TreeState,
+    pal: bloodstained_themes.Palette,
+    on_toggle: |u64| -> Msg,
+    on_select: |u64| -> Msg,
+) {
+    let normal_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 5.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let sel_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 5.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        bg: .Some(pal.accent_tint),
+        hover_bg: .Some(pal.accent_tint),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.accent, 0.24)),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let lbl_sel_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let chev_hit_st = v.style(ui.Style {
+        pad: ui.Insets.all(2.0),
+        radius: bloodstained_themes.R_XS,
+        hover_bg: .Some(pal.hover),
+        ..ui.Style.plain()
+    })
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        for i in 0u64..items.len() {
+            let it = items[i]
+            let is_sel = state.selected is .Some(sid) && sid == it.id
+            let is_exp = state.is_expanded(it.id)
+            let indent_px: f32 = it.depth.to_f32() * 16.0
+            let r_st = if is_sel { sel_st } else { normal_st }
+            let t_st = if is_sel { lbl_sel_st } else { lbl_st }
+            let icon_col = if is_sel { pal.accent } else { pal.ink_muted }
+
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: r_st }, |mut v| {
+                v.on_click(on_select(it.id))
+                if indent_px > 0.0 {
+                    v.spacer("indent", .Fixed { pt: indent_px }, .Fixed { pt: 1.0 })
+                }
+                if it.has_children {
+                    let chev = if is_exp { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT }
+                    v.row("toggle", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: chev_hit_st }, |mut v| {
+                        v.on_click(on_toggle(it.id))
+                        draw_svg_icon_canvas(mut v, "chev", chev, 13.0, icon_col)
+                    })
+                } else {
+                    v.spacer("leaf_pad", .Fixed { pt: 17.0 }, .Fixed { pt: 1.0 })
+                }
+                v.text_box("label", it.label, .Fill, .Hug, t_st)
+                if !it.badge.is_empty() {
+                    draw_pill(mut v, "badge", it.badge, pal.elevated, pal.ink_muted, pal.rule)
+                }
+            })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Search Bar & Find Bar
+// ---------------------------------------------------------------------------
+
+/// Search input bar with search icon, `ui.View.field`, optional match counter, and clear button.
+pub fn draw_search_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    query: str,
+    placeholder: str,
+    match_label: str,
+    pal: bloodstained_themes.Palette,
+    on_change: |move str| -> Msg,
+    move on_clear: Msg,
+) {
+    let shell_st = v.style(bloodstained_themes.input_style(pal))
+    let field_st = v.style(ui.Style {
+        font: bloodstained_themes.font_for(.Sm),
+        color: .Some(pal.ink),
+        caret_ink: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let clear_st = v.style(ui.Style {
+        pad: ui.Insets.all(2.0),
+        radius: bloodstained_themes.R_XS,
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: shell_st }, |mut v| {
+        draw_svg_icon_canvas(mut v, "search_icon", ICON_SEARCH, 14.0, pal.ink_muted)
+        v.field("query", placeholder, query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_st }, on_change)
+        if !match_label.is_empty() {
+            v.text("matches", match_label, meta_st)
+        }
+        if !query.is_empty() {
+            v.row("clear", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: clear_st }, |mut v| {
+                v.on_click(move on_clear)
+                draw_svg_icon_canvas(mut v, "x", ICON_X, 13.0, pal.ink_muted)
+            })
+        }
+    })
+}
+
+/// Compact in-document find bar with search icon, `ui.View.field`, match count, prev/next
+/// navigation buttons, and close button.
+pub fn draw_find_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    query: str,
+    match_label: str,
+    pal: bloodstained_themes.Palette,
+    on_change: |move str| -> Msg,
+    move on_prev: Msg,
+    move on_next: Msg,
+    move on_close: Msg,
+) {
+    let bar_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let field_st = v.style(ui.Style {
+        font: bloodstained_themes.font_for(.Sm),
+        color: .Some(pal.ink),
+        caret_ink: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: bar_st }, |mut v| {
+        draw_svg_icon_canvas(mut v, "find_icon", ICON_SEARCH, 14.0, pal.ink_muted)
+        v.field("query", "Find...", query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_st }, on_change)
+        if !match_label.is_empty() {
+            v.text("matches", match_label, meta_st)
+        }
+        draw_icon_btn(mut v, "prev", ICON_CHEVRON_UP, "", .Ghost, pal, 13.0, move on_prev)
+        draw_icon_btn(mut v, "next", ICON_CHEVRON_DOWN, "", .Ghost, pal, 13.0, move on_next)
+        draw_icon_btn(mut v, "close", ICON_X, "", .Ghost, pal, 13.0, move on_close)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Number Field Stepper, Collapsible, Description List & Scroll Bar
+// ---------------------------------------------------------------------------
+
+/// Numeric stepper control (`-` / formatted value / `+`).
+pub fn draw_number_field<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    value_text: str,
+    pal: bloodstained_themes.Palette,
+    move on_dec: Msg,
+    move on_inc: Msg,
+) {
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 3.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        if !label.is_empty() {
+            v.text("label", label, lbl_st)
+        }
+        v.row("stepper", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: wrap_st }, |mut v| {
+            draw_icon_btn(mut v, "dec", ICON_MINUS, "", .Quiet, pal, 12.0, move on_dec)
+            v.row("val_box", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(10.0, 2.0), align: .Center, justify: .Center }, |mut v| {
+                v.text("val", value_text, val_st)
+            })
+            draw_icon_btn(mut v, "inc", ICON_PLUS, "", .Quiet, pal, 12.0, move on_inc)
+        })
+    })
+}
+
+/// Collapsible disclosure section with clickable header chevron and conditional body.
+pub fn draw_collapsible<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    expanded: bool,
+    pal: bloodstained_themes.Palette,
+    move on_toggle: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let hdr_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let chev = if expanded { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: hdr_st }, |mut v| {
+            v.on_click(move on_toggle)
+            draw_svg_icon_canvas(mut v, "chev", chev, 13.0, pal.ink_muted)
+            v.text("title", title, title_st)
+        })
+        if expanded {
+            v.col("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(20.0, 2.0), gap: 4.0 }, body)
+        }
+    })
+}
+
+/// Key-value pair displayed by `draw_description_list`.
+@derive(Eq)
+pub struct DescriptionItem {
+    pub term: str,
+    pub detail: str,
+}
+
+/// Clean two-column description/metadata list separated by subtle hairlines.
+pub fn draw_description_list<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [DescriptionItem],
+    term_width: f32,
+    pal: bloodstained_themes.Palette,
+) {
+    let tw = if term_width > 0.0 { term_width } else { 130.0 }
+    let term_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let detail_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
+        for i in 0u64..items.len() {
+            let it = items[i]
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(4.0, 7.0), gap: 12.0, align: .Start }, |mut v| {
+                v.row("term_col", ui.Box { w: .Fixed { pt: tw }, h: .Hug }, |mut v| {
+                    v.text("term", it.term, term_st)
+                })
+                v.text_box("detail", it.detail, .Fill, .Hug, detail_st)
+            })
+            if i + 1u64 < items.len() {
+                draw_divider(mut v, "rule_${i}", pal)
+            }
+        }
+    })
+}
+
+/// Proportional visual scroll bar track and thumb (`vertical == true` for vertical rail).
+pub fn draw_scroll_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    track_len: f32,
+    thickness: f32,
+    scroll_ratio: f32,
+    viewport_ratio: f32,
+    vertical: bool,
+    pal: bloodstained_themes.Palette,
+) {
+    let t_len = if track_len > 0.0 { track_len } else { 120.0 }
+    let thick = if thickness > 0.0 { thickness } else { 6.0 }
+    let vp_r = std.f32.clamp(if std.f32.is_finite(viewport_ratio) { viewport_ratio } else { 0.25 }, 0.08, 1.0)
+    let sc_r = std.f32.clamp(if std.f32.is_finite(scroll_ratio) { scroll_ratio } else { 0.0 }, 0.0, 1.0)
+    let thumb_len = std.f32.max(thick * 2.0, t_len * vp_r)
+    let max_offset = std.f32.max(0.0, t_len - thumb_len)
+    let lead = max_offset * sc_r
+    let rad = thick * 0.5
+
+    let track_st = v.style(ui.Style {
+        radius: rad,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(bloodstained_themes.with_alpha(pal.rule_subtle, 0.5)),
+        ..ui.Style.plain()
+    })
+    let thumb_st = v.style(ui.Style {
+        radius: rad,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(bloodstained_themes.with_alpha(pal.ink_muted, 0.55)),
+        ..ui.Style.plain()
+    })
+
+    if vertical {
+        v.col(key, ui.Box.fixed(thick, t_len).with_style(track_st), |mut v| {
+            if lead > 0.5 {
+                v.spacer("lead", .Fixed { pt: thick }, .Fixed { pt: lead })
+            }
+            v.rect("thumb", ui.Box.fixed(thick, thumb_len).with_style(thumb_st))
+        })
+    } else {
+        v.row(key, ui.Box.fixed(t_len, thick).with_style(track_st), |mut v| {
+            if lead > 0.5 {
+                v.spacer("lead", .Fixed { pt: lead }, .Fixed { pt: thick })
+            }
+            v.rect("thumb", ui.Box.fixed(thumb_len, thick).with_style(thumb_st))
+        })
+    }
+}

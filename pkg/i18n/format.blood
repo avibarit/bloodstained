@@ -1,0 +1,464 @@
+namespace bloodstained_i18n
+
+/// Number formatting style for [[format_number]].
+@derive(Copy, Eq, Show)
+pub enum NumberStyle {
+    Decimal,
+    Percent,
+    Compact,
+}
+
+/// Conjunction kind for [[format_list]].
+@derive(Copy, Eq, Show)
+pub enum ListKind {
+    And,
+    Or,
+}
+
+priv fn grouping_sep(loc: Locale) -> str {
+    let lang = loc.language
+    if lang == "de" || lang == "es" || lang == "it" || lang == "nl" || lang == "pt" {
+        "."
+    } else if lang == "fr" || lang == "ru" || lang == "uk" || lang == "pl" || lang == "cs" || lang == "sk" {
+        " "
+    } else {
+        ","
+    }
+}
+
+priv fn decimal_sep(loc: Locale) -> str {
+    let lang = loc.language
+    if lang == "de" || lang == "es" || lang == "it" || lang == "nl" || lang == "pt" ||
+        lang == "fr" || lang == "ru" || lang == "uk" || lang == "pl" || lang == "cs" || lang == "sk" {
+        ","
+    } else {
+        "."
+    }
+}
+
+priv fn group_digits(digits: str, sep: str) -> str {
+    let n = digits.len()
+    if n <= 3u64 || sep.is_empty() {
+        return digits.clone()
+    }
+    let out = ""
+    let i: u64 = 0u64
+    while i < n {
+        if i > 0u64 && (n - i) % 3u64 == 0u64 {
+            out.push(sep)
+        }
+        std.text.push_byte(mut out, digits.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+priv fn all_zero_digits(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) != '0' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn format_u64_grouped(loc: Locale, mag: u64) -> str {
+    let raw = ""
+    std.text.push_u64(mut raw, mag)
+    group_digits(raw, grouping_sep(loc))
+}
+
+/// Formats integer `n` using `loc`'s thousands grouping separator.
+/// Examples: `en` -> `"1,234,567"`, `de`/`es` -> `"1.234.567"`, `fr`/`ru` -> `"1 234 567"`.
+pub fn format_int(loc: Locale, n: i64) -> str {
+    let abs_n = abs_i64_u64(n)
+    let grouped = format_u64_grouped(loc, abs_n)
+    if n < 0 {
+        let out = "-"
+        out.push(grouped)
+        out
+    } else {
+        grouped
+    }
+}
+
+priv fn is_non_finite_str(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let b = s.byte(0u64)
+    if b == '-' {
+        if s.len() < 2u64 {
+            return false
+        }
+        let b1 = s.byte(1u64)
+        !std.text.is_ascii_digit(b1)
+    } else {
+        !std.text.is_ascii_digit(b)
+    }
+}
+
+/// Formats `value` with `decimals` fractional digits using `loc`'s grouping and decimal separators.
+pub fn format_fixed(loc: Locale, value: f64, decimals: u8) -> str {
+    if value != value {
+        return "NaN"
+    }
+    let clamped: u8 = if decimals > 18u8 { 18u8 } else { decimals }
+    let raw = std.text.fmt_f64_fixed(value, clamped.to_u64())
+    if is_non_finite_str(raw) {
+        return raw
+    }
+
+    let neg = false
+    let start: u64 = 0u64
+    if !raw.is_empty() && raw.byte(0u64) == '-' {
+        neg = true
+        start = 1u64
+    }
+
+    let int_buf = std.bytes.Bytes.new()
+    let frac_buf = std.bytes.Bytes.new()
+    let seen_dot = false
+    let i = start
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '.' {
+            seen_dot = true
+        } else if seen_dot {
+            frac_buf.push_byte(b)
+        } else {
+            int_buf.push_byte(b)
+        }
+        i += 1u64
+    }
+
+    let int_part = try { int_buf.to_str()? } catch { std.Malformed => "0" }
+    let frac_part = try { frac_buf.to_str()? } catch { std.Malformed => "" }
+
+    if neg && all_zero_digits(int_part) && all_zero_digits(frac_part) {
+        neg = false
+    }
+
+    let out = ""
+    if neg {
+        out.push("-")
+    }
+    out.push(group_digits(int_part, grouping_sep(loc)))
+    if !frac_part.is_empty() {
+        out.push(decimal_sep(loc))
+        out.push(frac_part)
+    }
+    out
+}
+
+/// Formats a floating-point number according to `style`.
+pub fn format_number(loc: Locale, value: f64, style: NumberStyle, decimals: u8) -> str {
+    match style {
+        .Decimal => format_fixed(loc, value, decimals),
+        .Percent => {
+            let out = format_fixed(loc, value * 100.0, decimals)
+            out.push("%")
+            out
+        },
+        .Compact => format_compact(loc, value.to_i64()),
+    }
+}
+
+priv fn currency_symbol(upper_code: str) -> str {
+    if upper_code == "USD" {
+        "$"
+    } else if upper_code == "EUR" {
+        "€"
+    } else if upper_code == "GBP" {
+        "£"
+    } else if upper_code == "JPY" || upper_code == "CNY" {
+        "¥"
+    } else if upper_code == "KRW" {
+        "₩"
+    } else if upper_code == "INR" {
+        "₹"
+    } else if upper_code == "RUB" {
+        "₽"
+    } else if upper_code == "ILS" {
+        "₪"
+    } else if upper_code == "CAD" {
+        "CA$"
+    } else if upper_code == "AUD" {
+        "A$"
+    } else {
+        let s = upper_code.clone()
+        s.push(" ")
+        s
+    }
+}
+
+priv fn currency_decimals(upper_code: str) -> u8 {
+    if upper_code == "JPY" || upper_code == "KRW" || upper_code == "VND" {
+        0u8
+    } else {
+        2u8
+    }
+}
+
+/// Formats a monetary amount using `loc` separators and the symbol for `currency_code`.
+/// Examples: `$1,234.50`, `€1.234,50`, `£99.00`, `¥1,200`.
+pub fn format_currency(loc: Locale, amount: f64, currency_code: str) -> str {
+    let code = std.text.ascii_upper_str(currency_code.trim())
+    let sym = currency_symbol(code)
+    let decimals = currency_decimals(code)
+    let is_neg = amount < 0.0
+    let mag = if is_neg { -amount } else { amount }
+    let formatted = format_fixed(loc, mag, decimals)
+
+    // Avoid "-$0.00" when small negative amounts round to zero.
+    let zero_num = format_fixed(loc, 0.0, decimals)
+    let out = ""
+    if is_neg && formatted != zero_num {
+        out.push("-")
+    }
+    out.push(sym)
+    out.push(formatted)
+    out
+}
+
+priv fn trim_trailing_zero_decimal(s: str, dec_sep: str) -> str {
+    if s.ends_with("0") {
+        let suffix = dec_sep.clone()
+        suffix.push("0")
+        if s.ends_with(suffix) {
+            let cut = s.len() - suffix.len()
+            let buf = std.bytes.Bytes.with_capacity(cut)
+            let i: u64 = 0u64
+            while i < cut {
+                buf.push_byte(s.byte(i))
+                i += 1u64
+            }
+            return try { buf.to_str()? } catch { std.Malformed => s.clone() }
+        }
+    }
+    s.clone()
+}
+
+priv fn format_scaled_compact(loc: Locale, abs_n: u64, divisor: f64, suffix: str) -> str {
+    let scaled = abs_n.to_f64() / divisor
+    let formatted = format_fixed(loc, scaled, 1u8)
+    let trimmed = trim_trailing_zero_decimal(formatted, decimal_sep(loc))
+    let out = trimmed
+    out.push(suffix)
+    out
+}
+
+/// Formats integer `n` in compact notation (e.g. `1.2K`, `3.4M`, `5.6B`).
+pub fn format_compact(loc: Locale, n: i64) -> str {
+    let abs_n = abs_i64_u64(n)
+    if abs_n < 1000u64 {
+        return format_int(loc, n)
+    }
+
+    let body = if abs_n < 999950u64 {
+        format_scaled_compact(loc, abs_n, 1000.0, "K")
+    } else if abs_n < 999950000u64 {
+        format_scaled_compact(loc, abs_n, 1000000.0, "M")
+    } else if abs_n < 999950000000u64 {
+        format_scaled_compact(loc, abs_n, 1000000000.0, "B")
+    } else {
+        format_scaled_compact(loc, abs_n, 1000000000000.0, "T")
+    }
+
+    if n < 0 {
+        let out = "-"
+        out.push(body)
+        out
+    } else {
+        body
+    }
+}
+
+priv fn list_conjunction(loc: Locale, kind: ListKind) -> str {
+    let lang = loc.language
+    match kind {
+        .And => {
+            if lang == "fr" {
+                "et"
+            } else if lang == "de" {
+                "und"
+            } else if lang == "es" {
+                "y"
+            } else {
+                "and"
+            }
+        },
+        .Or => {
+            if lang == "fr" {
+                "ou"
+            } else if lang == "de" {
+                "oder"
+            } else if lang == "es" {
+                "o"
+            } else {
+                "or"
+            }
+        },
+    }
+}
+
+priv fn uses_oxford_comma(loc: Locale) -> bool {
+    let lang = loc.language
+    lang != "fr" && lang != "de" && lang != "es"
+}
+
+/// Formats a list of strings with locale-appropriate conjunctions and punctuation.
+/// Examples: `"A, B, and C"` (`en`), `"A and B"`, `"A, B et C"` (`fr`), `"A, B und C"` (`de`), `"A, B y C"` (`es`).
+pub fn format_list(loc: Locale, items: [str], kind: ListKind) -> str {
+    let count = items.len()
+    if count == 0u64 {
+        return ""
+    }
+    if count == 1u64 {
+        return items[0].clone()
+    }
+    let conj = list_conjunction(loc, kind)
+    if count == 2u64 {
+        let out = items[0].clone()
+        out.push(" ")
+        out.push(conj)
+        out.push(" ")
+        out.push(items[1])
+        return out
+    }
+
+    let out = ""
+    let i: u64 = 0u64
+    while i < count {
+        if i == 0u64 {
+            out.push(items[i])
+        } else if i == count - 1u64 {
+            if uses_oxford_comma(loc) {
+                out.push(", ")
+            } else {
+                out.push(" ")
+            }
+            out.push(conj)
+            out.push(" ")
+            out.push(items[i])
+        } else {
+            out.push(", ")
+            out.push(items[i])
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn format_rel_unit(loc: Locale, value: u64, unit_kind: u8, future: bool) -> str {
+    let lang = loc.language
+    let cat = cardinal_plural(lang, value.to_i64())
+    let is_one = cat == .One
+    let num_str = format_u64_grouped(loc, value)
+
+    if lang == "fr" {
+        let unit = match unit_kind {
+            0u8 => if is_one { "seconde" } else { "secondes" },
+            1u8 => if is_one { "minute" } else { "minutes" },
+            2u8 => if is_one { "heure" } else { "heures" },
+            3u8 => if is_one { "jour" } else { "jours" },
+            4u8 => "mois",
+            _ => if is_one { "an" } else { "ans" },
+        }
+        let out = if future { "dans " } else { "il y a " }
+        out.push(num_str)
+        out.push(" ")
+        out.push(unit)
+        return out
+    }
+
+    if lang == "de" {
+        let unit = match unit_kind {
+            0u8 => if is_one { "Sekunde" } else { "Sekunden" },
+            1u8 => if is_one { "Minute" } else { "Minuten" },
+            2u8 => if is_one { "Stunde" } else { "Stunden" },
+            3u8 => if is_one { "Tag" } else { "Tagen" },
+            4u8 => if is_one { "Monat" } else { "Monaten" },
+            _ => if is_one { "Jahr" } else { "Jahren" },
+        }
+        let out = if future { "in " } else { "vor " }
+        out.push(num_str)
+        out.push(" ")
+        out.push(unit)
+        return out
+    }
+
+    if lang == "es" {
+        let unit = match unit_kind {
+            0u8 => if is_one { "segundo" } else { "segundos" },
+            1u8 => if is_one { "minuto" } else { "minutos" },
+            2u8 => if is_one { "hora" } else { "horas" },
+            3u8 => if is_one { "día" } else { "días" },
+            4u8 => if is_one { "mes" } else { "meses" },
+            _ => if is_one { "año" } else { "años" },
+        }
+        let out = if future { "en " } else { "hace " }
+        out.push(num_str)
+        out.push(" ")
+        out.push(unit)
+        return out
+    }
+
+    let unit = match unit_kind {
+        0u8 => if is_one { "second" } else { "seconds" },
+        1u8 => if is_one { "minute" } else { "minutes" },
+        2u8 => if is_one { "hour" } else { "hours" },
+        3u8 => if is_one { "day" } else { "days" },
+        4u8 => if is_one { "month" } else { "months" },
+        _ => if is_one { "year" } else { "years" },
+    }
+    if future {
+        let out = "in "
+        out.push(num_str)
+        out.push(" ")
+        out.push(unit)
+        out
+    } else {
+        let out = num_str
+        out.push(" ")
+        out.push(unit)
+        out.push(" ago")
+        out
+    }
+}
+
+/// Formats a relative duration in seconds (`< 0` past, `> 0` future, `|delta| < 5` "just now").
+/// Examples: `"just now"`, `"5 minutes ago"`, `"in 2 hours"`, `"3 days ago"`.
+pub fn format_relative_seconds(loc: Locale, delta_secs: i64) -> str {
+    let abs_s = abs_i64_u64(delta_secs)
+    let future = delta_secs > 0
+
+    if abs_s < 5u64 {
+        if loc.language == "fr" {
+            return "à l'instant"
+        }
+        if loc.language == "de" {
+            return "gerade eben"
+        }
+        if loc.language == "es" {
+            return "ahora mismo"
+        }
+        return "just now"
+    }
+
+    if abs_s < 60u64 {
+        format_rel_unit(loc, abs_s, 0u8, future)
+    } else if abs_s < 3600u64 {
+        format_rel_unit(loc, abs_s / 60u64, 1u8, future)
+    } else if abs_s < 86400u64 {
+        format_rel_unit(loc, abs_s / 3600u64, 2u8, future)
+    } else if abs_s < 2592000u64 {
+        format_rel_unit(loc, abs_s / 86400u64, 3u8, future)
+    } else if abs_s < 31536000u64 {
+        format_rel_unit(loc, abs_s / 2592000u64, 4u8, future)
+    } else {
+        format_rel_unit(loc, abs_s / 31536000u64, 5u8, future)
+    }
+}

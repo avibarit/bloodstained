@@ -1,0 +1,142 @@
+/// Pure-Blood sidebar rail, master-detail layout, and split-pane shell widgets.
+namespace bloodstained_shell
+
+/// Edge on which a collapsible sidebar rail is anchored.
+@derive(Copy, Eq, Hash, Show)
+pub enum SidebarSide {
+    Left
+    Right
+}
+
+/// Split orientation for `draw_split_pane`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SplitAxis {
+    Horizontal
+    Vertical
+}
+
+/// Draws a collapsible left or right rail with spring-animated width and a 1pt hairline border.
+/// In `MotionPref.Reduced` / `MotionPref.Instant`, width settles directly without lag.
+pub fn draw_sidebar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    collapsed: bool,
+    side: SidebarSide,
+    pal: bloodstained_themes.Palette,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let target_w = if collapsed { 0.0 } else { std.f32.max(0.0, width) }
+    let cur_w = v.spring("sidebar-w", target_w, ui.motion.SNAP)
+    if collapsed && cur_w <= 0.5 {
+        v.rect(key, ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill })
+        return
+    }
+    let rail_st = v.style(ui.Style {
+        bg: .Some(pal.rail),
+        color: .Some(pal.ink),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let shown_w = std.f32.max(0.0, cur_w)
+    v.row(key, ui.Box { w: .Fixed { pt: shown_w }, h: .Fill, style: rail_st }) { mut v =>
+        if side is .Right {
+            v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+        }
+        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            body(mut v)
+        }
+        if side is .Left {
+            v.rect("rule", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+        }
+    }
+}
+
+/// Draws a two-column master-detail layout with a fixed master pane, hairline divider,
+/// and filling detail pane.
+pub fn draw_master_detail<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    master_w: f32,
+    pal: bloodstained_themes.Palette,
+    master: |mut ui.View<Msg>| -> (),
+    detail: |mut ui.View<Msg>| -> (),
+) {
+    let rail_st = v.style(ui.Style {
+        bg: .Some(pal.rail),
+        color: .Some(pal.ink),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let canvas_st = v.style(ui.Style {
+        bg: .Some(pal.canvas),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let clamped_w = std.f32.max(0.0, master_w)
+    v.row(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("master", ui.Box { w: .Fixed { pt: clamped_w }, h: .Fill, style: rail_st }) { mut v =>
+            master(mut v)
+        }
+        v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+        v.col("detail", ui.Box { w: .Fill, h: .Fill, style: canvas_st }) { mut v =>
+            detail(mut v)
+        }
+    }
+}
+
+/// Draws a horizontal or vertical split pane driven by `bloodstained_headless.SplitDrag`
+/// ratio and minimum constraints, separated by a 1pt hairline divider.
+pub fn draw_split_pane<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    axis: SplitAxis,
+    split: bloodstained_headless.SplitDrag,
+    total_px: f32,
+    pal: bloodstained_themes.Palette,
+    first: |mut ui.View<Msg>| -> (),
+    second: |mut ui.View<Msg>| -> (),
+) {
+    let usable = std.f32.max(0.0, total_px - 1.0)
+    let sizes = split.sizes(usable)
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let pane_st = v.style(ui.Style {
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    match axis {
+        .Horizontal => {
+            v.row(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("first", ui.Box { w: .Fixed { pt: sizes.a }, h: .Fill, style: pane_st }) { mut v =>
+                    first(mut v)
+                }
+                v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+                v.col("second", ui.Box { w: .Fill, h: .Fill, style: pane_st }) { mut v =>
+                    second(mut v)
+                }
+            }
+        },
+        .Vertical => {
+            v.col(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("first", ui.Box { w: .Fill, h: .Fixed { pt: sizes.a }, style: pane_st }) { mut v =>
+                    first(mut v)
+                }
+                v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+                v.col("second", ui.Box { w: .Fill, h: .Fill, style: pane_st }) { mut v =>
+                    second(mut v)
+                }
+            }
+        },
+    }
+}

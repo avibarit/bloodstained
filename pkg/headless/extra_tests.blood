@@ -1,0 +1,397 @@
+namespace bloodstained_headless
+
+priv fn approx_eq_f32(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+priv fn approx_eq_f64(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+// ---------------------------------------------------------------------------
+// SortableState
+// ---------------------------------------------------------------------------
+
+test "sortable drag down preview and commit" {
+    let s = SortableState.new(4)
+    assert !s.dragging
+    assert s.commit() is .None
+    assert s.preview_index(0) == 0
+    assert s.preview_index(3) == 3
+
+    // Drag item 1 down to slot 3: [0, 1, 2, 3] -> [0, 2, 3, 1].
+    s.begin(1)
+    assert s.dragging
+    assert s.from_idx == 1
+    assert s.over_idx == 1
+
+    s.hover(3)
+    assert s.over_idx == 3
+    assert s.preview_index(0) == 0
+    assert s.preview_index(1) == 2
+    assert s.preview_index(2) == 3
+    assert s.preview_index(3) == 1
+    assert s.preview_index(9) == 9
+
+    assert s.commit() == .Some((1, 3))
+    assert !s.dragging
+    assert s.from_idx == 0
+    assert s.over_idx == 0
+}
+
+test "sortable drag up preview cancel and edges" {
+    let s = SortableState.new(5)
+    // Drag item 3 up to slot 1: [0, 1, 2, 3, 4] -> [0, 3, 1, 2, 4].
+    s.begin(3)
+    s.hover(1)
+    assert s.preview_index(0) == 0
+    assert s.preview_index(1) == 3
+    assert s.preview_index(2) == 1
+    assert s.preview_index(3) == 2
+    assert s.preview_index(4) == 4
+
+    // Hover clamps to last index.
+    s.hover(99)
+    assert s.over_idx == 4
+
+    // Cancel clears drag state without returning a move.
+    s.cancel()
+    assert !s.dragging
+    assert s.commit() is .None
+
+    // Dropping on same slot returns None.
+    s.begin(2)
+    s.hover(2)
+    assert s.commit() is .None
+
+    // Out-of-bounds begin or empty list is ignored.
+    s.begin(5)
+    assert !s.dragging
+
+    let empty = SortableState.new(0)
+    empty.begin(0)
+    assert !empty.dragging
+    empty.hover(2)
+    assert empty.commit() is .None
+    assert empty.preview_index(0) == 0
+}
+
+// ---------------------------------------------------------------------------
+// SwipeRowState
+// ---------------------------------------------------------------------------
+
+test "swipe row drag clamp and threshold settle" {
+    let sr = SwipeRowState.new(80.0, 100.0, 40.0)
+    assert sr.phase == .Closed
+    assert approx_eq_f32(sr.offset_x, 0.0, 0.001)
+
+    // Drag right under threshold -> closes on release.
+    sr.drag_move(25.0)
+    assert sr.phase == .Swiping
+    assert approx_eq_f32(sr.offset_x, 25.0, 0.001)
+    sr.drag_end(0.0)
+    assert sr.phase == .Closed
+    assert approx_eq_f32(sr.offset_x, 0.0, 0.001)
+
+    // Drag right past left_width clamps and reveals left tray.
+    sr.drag_move(120.0)
+    assert sr.phase == .Swiping
+    assert approx_eq_f32(sr.offset_x, 80.0, 0.001)
+    sr.drag_end(0.0)
+    assert sr.phase == .RevealedLeft
+    assert approx_eq_f32(sr.offset_x, 80.0, 0.001)
+
+    sr.close()
+    assert sr.phase == .Closed
+    assert approx_eq_f32(sr.offset_x, 0.0, 0.001)
+
+    // Drag left past right_width clamps and reveals right tray.
+    sr.drag_move(-150.0)
+    assert approx_eq_f32(sr.offset_x, -100.0, 0.001)
+    sr.drag_end(0.0)
+    assert sr.phase == .RevealedRight
+    assert approx_eq_f32(sr.offset_x, -100.0, 0.001)
+}
+
+test "swipe row velocity flicks and edge cases" {
+    let sr = SwipeRowState.new(80.0, 100.0, 50.0)
+
+    // Strong right flick from closed snaps to RevealedLeft even under threshold.
+    sr.drag_move(10.0)
+    sr.drag_end(500.0)
+    assert sr.phase == .RevealedLeft
+    assert approx_eq_f32(sr.offset_x, 80.0, 0.001)
+
+    // Strong left flick from RevealedLeft closes instead of jumping to RevealedRight.
+    sr.drag_end(-500.0)
+    assert sr.phase == .Closed
+    assert approx_eq_f32(sr.offset_x, 0.0, 0.001)
+
+    // Strong left flick from closed opens RevealedRight.
+    sr.drag_end(-450.0)
+    assert sr.phase == .RevealedRight
+    assert approx_eq_f32(sr.offset_x, -100.0, 0.001)
+
+    // Strong right flick from RevealedRight closes.
+    sr.drag_end(450.0)
+    assert sr.phase == .Closed
+    assert approx_eq_f32(sr.offset_x, 0.0, 0.001)
+
+    // Zero-width tray stays closed on flick or zero threshold.
+    let no_left = SwipeRowState.new(0.0, 60.0, 0.0)
+    no_left.drag_end(500.0)
+    assert no_left.phase == .Closed
+    assert approx_eq_f32(no_left.offset_x, 0.0, 0.001)
+    no_left.drag_end(0.0)
+    assert no_left.phase == .Closed
+
+    // Negative widths/thresholds normalize to 0.
+    let neg = SwipeRowState.new(-10.0, -20.0, -5.0)
+    assert approx_eq_f32(neg.left_width, 0.0, 0.001)
+    assert approx_eq_f32(neg.right_width, 0.0, 0.001)
+    assert approx_eq_f32(neg.threshold, 0.0, 0.001)
+
+    // NaN drag delta is ignored.
+    sr.drag_move(std.f32.NAN)
+    assert approx_eq_f32(sr.offset_x, 0.0, 0.001)
+}
+
+// ---------------------------------------------------------------------------
+// NumberFieldState
+// ---------------------------------------------------------------------------
+
+test "number field stepping clamping and text commit" {
+    let nf = NumberFieldState.new(10.0, 0.0, 20.0, 2.5, 2)
+    assert approx_eq_f64(nf.value, 10.0, 0.0001)
+    assert nf.format_value() == "10.00"
+
+    nf.increment()
+    assert approx_eq_f64(nf.value, 12.5, 0.0001)
+    assert nf.format_value() == "12.50"
+
+    nf.decrement()
+    assert approx_eq_f64(nf.value, 10.0, 0.0001)
+
+    nf.step_by(10.0)
+    assert approx_eq_f64(nf.value, 20.0, 0.0001)
+    nf.step_by(-100.0)
+    assert approx_eq_f64(nf.value, 0.0, 0.0001)
+
+    // Valid text commits and clamps.
+    assert nf.commit_text("  7.25  ")
+    assert approx_eq_f64(nf.value, 7.25, 0.0001)
+    assert nf.commit_text("999")
+    assert approx_eq_f64(nf.value, 20.0, 0.0001)
+    assert nf.commit_text("-5")
+    assert approx_eq_f64(nf.value, 0.0, 0.0001)
+
+    // Invalid, empty, or non-finite text returns false and leaves value intact.
+    nf.set(5.5)
+    assert !nf.commit_text("")
+    assert !nf.commit_text("   ")
+    assert !nf.commit_text("abc")
+    assert !nf.commit_text("nan")
+    assert !nf.commit_text("inf")
+    assert approx_eq_f64(nf.value, 5.5, 0.0001)
+
+    // NaN set and non-finite step_by are ignored.
+    nf.set(std.f64.NAN)
+    nf.step_by(std.f64.INFINITY)
+    assert approx_eq_f64(nf.value, 5.5, 0.0001)
+}
+
+test "number field normalizes reversed bounds zero step and precision" {
+    let nf = NumberFieldState.new(50.0, 10.0, 2.0, 0.0, 25)
+    assert approx_eq_f64(nf.min, 2.0, 0.0001)
+    assert approx_eq_f64(nf.max, 10.0, 0.0001)
+    assert approx_eq_f64(nf.step, 1.0, 0.0001)
+    assert approx_eq_f64(nf.value, 10.0, 0.0001)
+    assert nf.precision == 18
+
+    let zero = NumberFieldState.new(-0.0, -5.0, 5.0, 1.0, 1)
+    assert zero.format_value() == "0.0"
+}
+
+// ---------------------------------------------------------------------------
+// DateTimeState
+// ---------------------------------------------------------------------------
+
+test "datetime month rollover leap years and clamping" {
+    // Non-leap year: Jan 31 -> Feb 28.
+    let dt = DateTimeState.new(2025, 1, 31, 9, 5, true)
+    assert dt.day == 31
+    dt.next_month()
+    assert dt.year == 2025
+    assert dt.month == 2
+    assert dt.day == 28
+
+    // Leap year (2024): Mar 31 -> Feb 29.
+    dt.set_date(2024, 3, 31)
+    dt.prev_month()
+    assert dt.year == 2024
+    assert dt.month == 2
+    assert dt.day == 29
+
+    // Century non-leap year (1900): Jan 31 -> Feb 28.
+    dt.set_date(1900, 1, 31)
+    dt.next_month()
+    assert dt.day == 28
+
+    // 400-year leap year (2000): Jan 31 -> Feb 29.
+    dt.set_date(2000, 1, 31)
+    dt.next_month()
+    assert dt.day == 29
+
+    // Year rollover Dec -> Jan and Jan -> Dec.
+    dt.set_date(2025, 12, 15)
+    dt.next_month()
+    assert dt.year == 2026
+    assert dt.month == 1
+    assert dt.day == 15
+    dt.prev_month()
+    assert dt.year == 2025
+    assert dt.month == 12
+
+    // Out-of-range inputs clamp cleanly.
+    let clamped = DateTimeState.new(2025, 0, 99, 30, 75, true)
+    assert clamped.month == 1
+    assert clamped.day == 31
+    assert clamped.hour == 23
+    assert clamped.minute == 59
+}
+
+test "datetime time wrapping toggle ampm and formatting" {
+    let dt = DateTimeState.new(2025, 6, 15, 23, 59, true)
+    assert dt.format_time() == "23:59"
+
+    dt.increment_hour()
+    assert dt.hour == 0
+    dt.increment_minute()
+    assert dt.minute == 0
+    assert dt.format_time() == "00:00"
+
+    // 12-hour formatting edge cases: midnight, morning, noon, evening.
+    let dt12 = DateTimeState.new(2025, 6, 15, 0, 5, false)
+    assert dt12.format_time() == "12:05 AM"
+    dt12.toggle_ampm()
+    assert dt12.hour == 12
+    assert dt12.format_time() == "12:05 PM"
+    dt12.toggle_ampm()
+    assert dt12.hour == 0
+
+    dt12.set_time(9, 7)
+    assert dt12.format_time() == "09:07 AM"
+    dt12.toggle_ampm()
+    assert dt12.hour == 21
+    assert dt12.format_time() == "09:07 PM"
+}
+
+// ---------------------------------------------------------------------------
+// ToastQueue
+// ---------------------------------------------------------------------------
+
+test "toast queue push eviction dismiss tick and clear" {
+    let q = ToastQueue.new(2)
+    assert q.items.is_empty()
+
+    let id1 = q.push("First", "Info body", .Info, 1000)
+    let id2 = q.push("Second", "Ok body", .Success, 2500)
+    assert id1 == 1
+    assert id2 == 2
+    assert q.items.len() == 2
+
+    // Pushing a 3rd toast evicts the oldest (id1).
+    let id3 = q.push("Third", "Warn body", .Warning, 5000)
+    assert id3 == 3
+    assert q.items.len() == 2
+    assert q.items[0].id == id2
+    assert q.items[0].kind == .Success
+    assert q.items[1].id == id3
+    assert q.items[1].kind == .Warning
+
+    // Zero-dt tick is a no-op.
+    q.tick(0)
+    assert q.items.len() == 2
+    assert q.items[0].remaining_ms == 2500
+
+    // Partial tick decrements remaining_ms; exact/oversized tick expires.
+    q.tick(1000)
+    assert q.items.len() == 2
+    assert q.items[0].remaining_ms == 1500
+    assert q.items[1].remaining_ms == 4000
+
+    q.tick(1500)
+    assert q.items.len() == 1
+    assert q.items[0].id == id3
+    assert q.items[0].remaining_ms == 2500
+
+    // Dismiss missing id is a no-op; dismiss existing removes it.
+    q.dismiss(999)
+    assert q.items.len() == 1
+    q.dismiss(id3)
+    assert q.items.is_empty()
+
+    // Clear removes all items; max_visible == 0 normalizes to 1.
+    let q1 = ToastQueue.new(0)
+    let _ = q1.push("A", "a", .Error, 100)
+    let _ = q1.push("B", "b", .Info, 200)
+    assert q1.items.len() == 1
+    assert q1.items[0].title == "B"
+    q1.clear()
+    assert q1.items.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// DialogGeom
+// ---------------------------------------------------------------------------
+
+test "dialog geom centered move and resize clamping" {
+    let g = DialogGeom.centered(800.0, 600.0, 400.0, 300.0, 200.0, 150.0)
+    assert approx_eq_f32(g.x, 200.0, 0.001)
+    assert approx_eq_f32(g.y, 150.0, 0.001)
+    assert approx_eq_f32(g.w, 400.0, 0.001)
+    assert approx_eq_f32(g.h, 300.0, 0.001)
+
+    // Move clamps to viewport left/top and right/bottom edges.
+    g.move_by(-500.0, -500.0, 800.0, 600.0)
+    assert approx_eq_f32(g.x, 0.0, 0.001)
+    assert approx_eq_f32(g.y, 0.0, 0.001)
+
+    g.move_by(1000.0, 1000.0, 800.0, 600.0)
+    assert approx_eq_f32(g.x, 400.0, 0.001)
+    assert approx_eq_f32(g.y, 300.0, 0.001)
+
+    // Resize respects min size and does not cross viewport right/bottom edge.
+    g.move_by(-300.0, -200.0, 800.0, 600.0) // (100, 100)
+    g.resize_by(-300.0, -300.0, 800.0, 600.0)
+    assert approx_eq_f32(g.w, 200.0, 0.001)
+    assert approx_eq_f32(g.h, 150.0, 0.001)
+
+    g.resize_by(2000.0, 2000.0, 800.0, 600.0)
+    assert approx_eq_f32(g.x, 100.0, 0.001)
+    assert approx_eq_f32(g.y, 100.0, 0.001)
+    assert approx_eq_f32(g.w, 700.0, 0.001)
+    assert approx_eq_f32(g.h, 500.0, 0.001)
+
+    // Viewport smaller than min dimensions clamps gracefully without trapping.
+    let tiny = DialogGeom.centered(120.0, 80.0, 400.0, 300.0, 200.0, 150.0)
+    assert approx_eq_f32(tiny.x, 0.0, 0.001)
+    assert approx_eq_f32(tiny.y, 0.0, 0.001)
+    assert approx_eq_f32(tiny.w, 120.0, 0.001)
+    assert approx_eq_f32(tiny.h, 80.0, 0.001)
+
+    // Zero-size viewport and NaN deltas do not trap.
+    tiny.move_by(std.f32.NAN, 10.0, 0.0, 0.0)
+    assert approx_eq_f32(tiny.w, 0.0, 0.001)
+    assert approx_eq_f32(tiny.h, 0.0, 0.001)
+    // When viewport (100) < min_h (150), effective min_h is 100 so resize clamps to 100.
+    tiny.resize_by(std.f32.NAN, 50.0, 100.0, 100.0)
+    assert approx_eq_f32(tiny.w, 100.0, 0.001)
+    assert approx_eq_f32(tiny.h, 100.0, 0.001)
+
+    // With min_h <= vh, NaN dw leaves w intact while valid dh applies.
+    let small = DialogGeom.centered(200.0, 200.0, 100.0, 60.0, 40.0, 40.0)
+    small.resize_by(std.f32.NAN, 50.0, 200.0, 200.0)
+    assert approx_eq_f32(small.w, 100.0, 0.001)
+    assert approx_eq_f32(small.h, 110.0, 0.001)
+}

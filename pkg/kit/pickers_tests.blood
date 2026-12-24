@@ -1,0 +1,449 @@
+namespace bloodstained_kit
+
+@derive(Copy, Eq, Show)
+enum PickerTestMsg {
+    Noop,
+    SetColor { hex: u32 },
+    PrevMonth,
+    NextMonth,
+    SelectDate { date: CalendarDate },
+    SetRange { low: f32, high: f32 },
+    ComboQueryChanged,
+    ComboToggle,
+    ComboSelect { idx: u64 },
+    ToggleRecord,
+    ClearShortcut,
+    ZoomOut,
+    ZoomIn,
+    ZoomReset,
+}
+
+struct PickerTestApp {
+    pub color: u32,
+    pub view_year: i32,
+    pub view_month: u8,
+    pub selected_date: CalendarDate,
+    pub range_lo: f32,
+    pub range_hi: f32,
+    pub combo: bloodstained_headless.ComboboxState,
+    pub combo_selected_idx: Option<u64>,
+    pub recording: bool,
+    pub has_binding: bool,
+    pub zoom: bloodstained_headless.ZoomPanState,
+    pub events: u32,
+}
+
+priv fn picker_app_new() -> PickerTestApp {
+    PickerTestApp {
+        color: 0x1F5E43u32,
+        view_year: 2024,
+        view_month: 2u8,
+        selected_date: CalendarDate.new(2024, 2u8, 29u8),
+        range_lo: 20.0,
+        range_hi: 80.0,
+        combo: bloodstained_headless.ComboboxState.new(),
+        combo_selected_idx: .None,
+        recording: false,
+        has_binding: true,
+        zoom: bloodstained_headless.ZoomPanState.new(0.25, 4.0),
+        events: 0u32,
+    }
+}
+
+priv fn picker_update(
+    mut app: PickerTestApp,
+    move msg: PickerTestMsg,
+    move cmds: ui.Cmds<PickerTestMsg>,
+) -> ui.Cmds<PickerTestMsg> {
+    app.events = app.events + 1u32
+    match msg {
+        .Noop => {},
+        .SetColor { hex } => { app.color = hex & 0xFFFFFFu32 },
+        .PrevMonth => {
+            let (y, m) = prev_calendar_month(app.view_year, app.view_month)
+            app.view_year = y
+            app.view_month = m
+        },
+        .NextMonth => {
+            let (y, m) = next_calendar_month(app.view_year, app.view_month)
+            app.view_year = y
+            app.view_month = m
+        },
+        .SelectDate { date } => { app.selected_date = date },
+        .SetRange { low, high } => {
+            app.range_lo = low
+            app.range_hi = high
+        },
+        .ComboQueryChanged => {},
+        .ComboToggle => {
+            if app.combo.open {
+                app.combo.close_popup()
+            } else {
+                app.combo.open_popup()
+            }
+        },
+        .ComboSelect { idx } => {
+            app.combo_selected_idx = .Some(idx)
+            app.combo.close_popup()
+        },
+        .ToggleRecord => { app.recording = !app.recording },
+        .ClearShortcut => {
+            app.recording = false
+            app.has_binding = false
+        },
+        .ZoomOut => { app.zoom.zoom_at(0.8, 0.0, 0.0) },
+        .ZoomIn => { app.zoom.zoom_at(1.25, 0.0, 0.0) },
+        .ZoomReset => { app.zoom.reset() },
+    }
+    cmds
+}
+
+// ---------------------------------------------------------------------------
+// 1. ColorPicker tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_color_picker_test(app: PickerTestApp, mut v: ui.View<PickerTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let swatches: [ColorSwatch; 6] = [
+        ColorSwatch { label: "Forest", hex: 0x1F5E43u32 },
+        ColorSwatch { label: "Amber", hex: 0xD4921Du32 },
+        ColorSwatch { label: "Crimson", hex: 0xB83A2Du32 },
+        ColorSwatch { label: "Cobalt", hex: 0x28629Eu32 },
+        ColorSwatch { label: "Slate", hex: 0x4A5568u32 },
+        ColorSwatch { label: "Ink", hex: 0x1A1D21u32 },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_color_picker(mut v, "cp", app.color, swatches, pal, |hex| .SetColor { hex })
+    })
+}
+
+test "color picker formats hex accurately, renders headlessly, and dispatches swatch & RGB clicks" {
+    assert format_hex_rgb(0x1F5E43u32) == "#1F5E43"
+    assert format_hex_rgb(0x000000u32) == "#000000"
+    assert format_hex_rgb(0xABCDEFu32) == "#ABCDEF"
+    let (r, g, b) = rgb_hex_channels(0x1F5E43u32)
+    assert r == 0x1Fu8 && g == 0x5Eu8 && b == 0x43u8
+    assert pack_rgb_hex(r, g, b) == 0x1F5E43u32
+
+    let scene = ui.Scene.new<PickerTestMsg>(320.0, 320.0)
+    let app = picker_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(app, mut shell, text, draw_color_picker_test)
+    assert shell.presented == 1u64
+    // Card + preview + 6 swatch rings/chips + channel stepper controls.
+    assert shell.quads >= 10u64
+
+    // Click second swatch (Amber, 0xD4921D) in the 6-column row.
+    // Root pad 8 + card pad 12 = 20; preview row ~30 + gap 10 -> swatches start around y=60..84.
+    scene.input_with(mut app, ui.Input.Down { x: 80.0, y: 72.0 }, draw_color_picker_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 80.0, y: 72.0 }, draw_color_picker_test, picker_update)
+    let _ = scene.step_outline_with(app, mut shell, text, draw_color_picker_test)
+    assert app.color == 0xD4921Du32
+    assert app.events == 1u32
+}
+
+// ---------------------------------------------------------------------------
+// 2. DatePicker tests
+// ---------------------------------------------------------------------------
+
+test "calendar math handles leap years, Feb 29, century rules, weekdays, and month rollover" {
+    assert is_leap_year(2024)
+    assert is_leap_year(2000)
+    assert !is_leap_year(1900)
+    assert !is_leap_year(2023)
+    assert !is_leap_year(2026)
+
+    assert days_in_month(2024, 2u8) == 29u8
+    assert days_in_month(2000, 2u8) == 29u8
+    assert days_in_month(1900, 2u8) == 28u8
+    assert days_in_month(2023, 2u8) == 28u8
+    assert days_in_month(2024, 4u8) == 30u8
+    assert days_in_month(2024, 12u8) == 31u8
+    assert days_in_month(2024, 0u8) == 0u8
+    assert days_in_month(2024, 13u8) == 0u8
+
+    // Known weekday_of_first values (0=Sun .. 6=Sat).
+    assert weekday_of_first(2023, 1u8) == 0u8 // Sunday
+    assert weekday_of_first(2024, 1u8) == 1u8 // Monday
+    assert weekday_of_first(2024, 2u8) == 4u8 // Thursday
+    assert weekday_of_first(2024, 3u8) == 5u8 // Friday (after Feb 29)
+    assert weekday_of_first(2000, 2u8) == 2u8 // Tuesday
+    assert weekday_of_first(1900, 2u8) == 4u8 // Thursday
+    assert weekday_of_first(2026, 12u8) == 2u8 // Tuesday
+
+    // CalendarDate.new clamps Feb 29 in non-leap years and preserves it in leap years.
+    let leap = CalendarDate.new(2024, 2u8, 29u8)
+    assert leap.year == 2024 && leap.month == 2u8 && leap.day == 29u8
+    let non_leap = CalendarDate.new(2023, 2u8, 29u8)
+    assert non_leap.year == 2023 && non_leap.month == 2u8 && non_leap.day == 28u8
+    let clamped_hi = CalendarDate.new(2025, 15u8, 40u8)
+    assert clamped_hi.month == 12u8 && clamped_hi.day == 31u8
+
+    // Month rollover across year boundaries.
+    let (py, pm) = prev_calendar_month(2024, 1u8)
+    assert py == 2023 && pm == 12u8
+    let (ny, nm) = next_calendar_month(2024, 12u8)
+    assert ny == 2025 && nm == 1u8
+    assert month_name(2u8) == "February"
+}
+
+priv fn draw_date_picker_test(app: PickerTestApp, mut v: ui.View<PickerTestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_date_picker(
+            mut v,
+            "dp",
+            app.view_year,
+            app.view_month,
+            app.selected_date,
+            pal,
+            .PrevMonth,
+            .NextMonth,
+            |d| .SelectDate { date: d },
+        )
+    })
+}
+
+test "date picker renders leap-year Feb 2024 grid headlessly and navigates months" {
+    let scene = ui.Scene.new<PickerTestMsg>(300.0, 320.0)
+    let app = picker_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(app, mut shell, text, draw_date_picker_test)
+    assert shell.presented == 1u64
+    // Card + nav buttons + selected accent pill for Feb 29.
+    assert shell.quads >= 4u64
+
+    // Click prev_month button (`<`) at top-left inside card padding (20, 20).
+    scene.input_with(mut app, ui.Input.Down { x: 30.0, y: 30.0 }, draw_date_picker_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 30.0, y: 30.0 }, draw_date_picker_test, picker_update)
+    let _ = scene.step_outline_with(app, mut shell, text, draw_date_picker_test)
+    assert app.view_year == 2024 && app.view_month == 1u8
+
+    // Click next_month button (`>`) at top-right inside card padding.
+    scene.input_with(mut app, ui.Input.Down { x: 268.0, y: 30.0 }, draw_date_picker_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 268.0, y: 30.0 }, draw_date_picker_test, picker_update)
+    let _ = scene.step_outline_with(app, mut shell, text, draw_date_picker_test)
+    assert app.view_year == 2024 && app.view_month == 2u8
+}
+
+// ---------------------------------------------------------------------------
+// 3. RangeSlider tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_range_slider_test(app: PickerTestApp, mut v: ui.View<PickerTestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_range_slider(
+            mut v,
+            "rating",
+            "Rating",
+            app.range_lo,
+            app.range_hi,
+            0.0,
+            100.0,
+            5.0,
+            pal,
+            |lo, hi| .SetRange { low: lo, high: hi },
+        )
+    })
+}
+
+test "range slider renders dual-value track, thumbs, readout, and steps bounds" {
+    let scene = ui.Scene.new<PickerTestMsg>(320.0, 200.0)
+    let app = picker_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(app, mut shell, text, draw_range_slider_test)
+    assert shell.presented == 1u64
+    assert shell.quads >= 3u64
+    // Canvas emits rim, base track, active fill, two thumb cores, and two thumb arcs.
+    assert shell.strokes >= 5u64
+
+    // Clamped edge case: inverted low/high & out-of-range values still render cleanly.
+    let edge_scene = ui.Scene.new<PickerTestMsg>(320.0, 200.0)
+    let edge_shell = ui.FakeShell {}
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let _ = edge_scene.step_outline_with(app, mut edge_shell, text, |_a, mut v| {
+        draw_range_slider(mut v, "edge", "", 150.0, -10.0, 0.0, 100.0, 0.5, pal, |lo, hi| .SetRange { low: lo, high: hi })
+    })
+    assert edge_shell.presented == 1u64
+    assert edge_shell.strokes >= 5u64
+}
+
+// ---------------------------------------------------------------------------
+// 4. Combobox tests
+// ---------------------------------------------------------------------------
+
+priv fn sample_combo_options() -> Vec<ComboboxOption> {
+    let out = Vec.new<ComboboxOption>()
+    out.push(ComboboxOption { id: "sic", label: "Sicilian Defense", detail: "1.e4 c5" })
+    out.push(ComboboxOption { id: "ruy", label: "Ruy Lopez", detail: "1.e4 e5 2.Nf3 Nc6 3.Bb5" })
+    out.push(ComboboxOption { id: "qgd", label: "Queen's Gambit", detail: "1.d4 d5 2.c4" })
+    out
+}
+
+priv fn draw_combobox_test(app: PickerTestApp, mut v: ui.View<PickerTestMsg>) {
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let opts = sample_combo_options()
+    let sel_id: str = match app.combo_selected_idx {
+        .Some(i) => if i < opts.len() { opts[i].id } else { "" },
+        .None => "",
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_combobox(
+            mut v,
+            "opening",
+            "Filter openings...",
+            app.combo,
+            opts.view_of(),
+            sel_id,
+            pal,
+            |move _q| .ComboQueryChanged,
+            .ComboToggle,
+            |idx| .ComboSelect { idx },
+        )
+    })
+}
+
+test "combobox filters options case-insensitively and dispatches original index on click" {
+    let opts = sample_combo_options()
+    let all = filter_combobox_indices(opts.view_of(), "")
+    assert all.len() == 3u64
+
+    let by_label = filter_combobox_indices(opts.view_of(), "lopez")
+    assert by_label.len() == 1u64 && by_label[0] == 1u64
+
+    let by_detail = filter_combobox_indices(opts.view_of(), "2.C4")
+    assert by_detail.len() == 1u64 && by_detail[0] == 2u64
+
+    let none = filter_combobox_indices(opts.view_of(), "caro-kann")
+    assert none.is_empty()
+
+    let closed_scene = ui.Scene.new<PickerTestMsg>(360.0, 260.0)
+    let app = picker_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    // Closed state renders input shell.
+    let _ = closed_scene.step_outline_with(app, mut shell, text, draw_combobox_test)
+    let closed_nodes = closed_scene.node_count()
+    assert shell.presented == 1u64
+
+    // Open popup with filtered query matching only index 2 ("Queen's Gambit").
+    app.combo.set_query("gambit")
+    let open_scene = ui.Scene.new<PickerTestMsg>(360.0, 260.0)
+    let open_shell = ui.FakeShell {}
+    let _ = open_scene.step_outline_with(app, mut open_shell, text, draw_combobox_test)
+    assert open_scene.node_count() > closed_nodes
+
+    // Click inside the first (and only) filtered popup row to select original index 2.
+    open_scene.input_with(mut app, ui.Input.Down { x: 80.0, y: 64.0 }, draw_combobox_test, picker_update)
+    open_scene.input_with(mut app, ui.Input.Up { x: 80.0, y: 64.0 }, draw_combobox_test, picker_update)
+    assert app.combo_selected_idx == .Some(2u64)
+    assert !app.combo.open
+
+    // Toggle popup open via chevron button click (right side of input shell).
+    open_scene.input_with(mut app, ui.Input.Down { x: 332.0, y: 26.0 }, draw_combobox_test, picker_update)
+    open_scene.input_with(mut app, ui.Input.Up { x: 332.0, y: 26.0 }, draw_combobox_test, picker_update)
+    assert app.combo.open
+
+    // Empty-match popup renders cleanly in a fresh scene.
+    app.combo.set_query("zzz")
+    let empty_scene = ui.Scene.new<PickerTestMsg>(360.0, 260.0)
+    let empty_shell = ui.FakeShell {}
+    let _ = empty_scene.step_outline_with(app, mut empty_shell, text, draw_combobox_test)
+    assert empty_shell.presented == 1u64
+    assert empty_scene.node_count() > closed_nodes
+}
+
+// ---------------------------------------------------------------------------
+// 5. ShortcutRecorder tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_shortcut_test(app: PickerTestApp, mut v: ui.View<PickerTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let bound: [str; 3] = ["⌘", "Shift", "K"]
+    let empty: [str; 0] = []
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        if app.has_binding {
+            draw_shortcut_recorder(mut v, "sc", "Command Palette", bound, app.recording, pal, .ToggleRecord, .ClearShortcut)
+        } else {
+            draw_shortcut_recorder(mut v, "sc", "Command Palette", empty, app.recording, pal, .ToggleRecord, .ClearShortcut)
+        }
+    })
+}
+
+test "shortcut recorder renders bound keycaps, recording state, and clear action" {
+    let scene = ui.Scene.new<PickerTestMsg>(360.0, 120.0)
+    let app = picker_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    // Idle with 3 keycap badges.
+    let _ = scene.step_outline_with(app, mut shell, text, draw_shortcut_test)
+    assert shell.presented == 1u64
+    // Chip + 3 keycaps + clear button.
+    assert shell.quads >= 4u64
+
+    // Click chip to enter recording mode ("Press keys...").
+    scene.input_with(mut app, ui.Input.Down { x: 260.0, y: 20.0 }, draw_shortcut_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 260.0, y: 20.0 }, draw_shortcut_test, picker_update)
+    let _ = scene.step_outline_with(app, mut shell, text, draw_shortcut_test)
+    assert app.recording
+
+    // Click clear button (`×`) on the far right to exit recording and clear binding.
+    scene.input_with(mut app, ui.Input.Down { x: 340.0, y: 20.0 }, draw_shortcut_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 340.0, y: 20.0 }, draw_shortcut_test, picker_update)
+    let _ = scene.step_outline_with(app, mut shell, text, draw_shortcut_test)
+    assert !app.recording
+    assert !app.has_binding
+}
+
+// ---------------------------------------------------------------------------
+// 6. ZoomPanControls tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_zoom_bar_test(app: PickerTestApp, mut v: ui.View<PickerTestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_zoom_pan_bar(mut v, "zoom", app.zoom, pal, .ZoomOut, .ZoomIn, .ZoomReset)
+    })
+}
+
+test "zoom pan bar renders toolbar and dispatches zoom out, zoom in, and reset" {
+    let scene = ui.Scene.new<PickerTestMsg>(320.0, 120.0)
+    let app = picker_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(app, mut shell, text, draw_zoom_bar_test)
+    assert shell.presented == 1u64
+    assert shell.quads >= 3u64
+    assert shell.strokes >= 3u64
+
+    // Click `-` button on the left.
+    scene.input_with(mut app, ui.Input.Down { x: 26.0, y: 22.0 }, draw_zoom_bar_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 26.0, y: 22.0 }, draw_zoom_bar_test, picker_update)
+    assert app.zoom.scale < 0.99
+
+    // Click `+` button right of the 48pt percentage box.
+    scene.input_with(mut app, ui.Input.Down { x: 108.0, y: 22.0 }, draw_zoom_bar_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 108.0, y: 22.0 }, draw_zoom_bar_test, picker_update)
+    assert std.f32.abs(app.zoom.scale - 1.0) < 0.01
+
+    // Zoom in again and pan, then click Reset to restore scale=1.0 and pan=(0,0).
+    app.zoom.zoom_at(2.0, 100.0, 50.0)
+    app.zoom.pan_by(12.0, -8.0)
+    assert app.zoom.scale > 1.9
+    let _ = scene.step_outline_with(app, mut shell, text, draw_zoom_bar_test)
+
+    scene.input_with(mut app, ui.Input.Down { x: 165.0, y: 22.0 }, draw_zoom_bar_test, picker_update)
+    scene.input_with(mut app, ui.Input.Up { x: 165.0, y: 22.0 }, draw_zoom_bar_test, picker_update)
+    assert std.f32.abs(app.zoom.scale - 1.0) < 0.001
+    assert app.zoom.pan_x == 0.0 && app.zoom.pan_y == 0.0
+}

@@ -1,0 +1,318 @@
+namespace bloodstained_studio
+
+/// Display layout mode for `draw_diff_viewer`.
+@derive(Copy, Eq, Hash, Show)
+pub enum DiffMode {
+    Unified
+    Split
+}
+
+/// Visual classification for a single diff row.
+@derive(Copy, Eq, Hash, Show)
+pub enum DiffRowKind {
+    Context
+    Added
+    Removed
+    Empty
+}
+
+/// One unified line entry produced from Blood's `diff.diff_lines`.
+@derive(Eq)
+pub struct DiffLine {
+    pub kind: DiffRowKind,
+    pub old_no: Option<u64>,
+    pub new_no: Option<u64>,
+    pub text: str,
+}
+
+/// One paired row for side-by-side `DiffMode.Split` rendering.
+@derive(Eq)
+pub struct SplitPair {
+    pub left_kind: DiffRowKind,
+    pub left_no: Option<u64>,
+    pub left_text: str,
+    pub right_kind: DiffRowKind,
+    pub right_no: Option<u64>,
+    pub right_text: str,
+}
+
+/// Summary statistics and expanded unified rows computed via `diff.diff_lines`.
+pub struct DiffModel {
+    pub added: u64,
+    pub removed: u64,
+    pub equal: u64,
+    pub rows: Vec<DiffLine>,
+}
+
+priv fn split_source_lines(text: str) -> Vec<str> {
+    if text.is_empty() {
+        return Vec.new<str>()
+    }
+    let lines = std.text.split(text, "\n")
+    // Drop a single trailing empty sentinel when text ends with '\n'.
+    let n = lines.len()
+    if n > 0u64 && text.byte(text.len() - 1u64) == 10u8 && lines[n - 1u64].is_empty() {
+        lines.truncate(n - 1u64)
+    }
+    lines
+}
+
+/// Computes line-level diff rows using Blood's `diff.diff_lines` engine.
+pub fn compute_diff_model(old_text: str, new_text: str) -> DiffModel {
+    let old_lines = split_source_lines(old_text)
+    let new_lines = split_source_lines(new_text)
+    let old_bytes: [u8] = old_text
+    let new_bytes: [u8] = new_text
+    let edits = diff.diff_lines(old_bytes, new_bytes)
+    let st = diff.stats(edits.view_of())
+
+    let rows: Vec<DiffLine> = Vec.new<DiffLine>()
+    for ed in edits {
+        match ed.op {
+            .Equal => {
+                for i in 0u64..ed.a_len {
+                    let ai = ed.a_start + i
+                    let bi = ed.b_start + i
+                    let txt = if ai < old_lines.len() { old_lines[ai].clone() } else { "" }
+                    rows.push(DiffLine {
+                        kind: .Context,
+                        old_no: .Some(ai + 1u64),
+                        new_no: .Some(bi + 1u64),
+                        text: txt,
+                    })
+                }
+            },
+            .Delete => {
+                for i in 0u64..ed.a_len {
+                    let ai = ed.a_start + i
+                    let txt = if ai < old_lines.len() { old_lines[ai].clone() } else { "" }
+                    rows.push(DiffLine {
+                        kind: .Removed,
+                        old_no: .Some(ai + 1u64),
+                        new_no: .None,
+                        text: txt,
+                    })
+                }
+            },
+            .Insert => {
+                for i in 0u64..ed.b_len {
+                    let bi = ed.b_start + i
+                    let txt = if bi < new_lines.len() { new_lines[bi].clone() } else { "" }
+                    rows.push(DiffLine {
+                        kind: .Added,
+                        old_no: .None,
+                        new_no: .Some(bi + 1u64),
+                        text: txt,
+                    })
+                }
+            },
+        }
+    }
+
+    DiffModel {
+        added: st.added,
+        removed: st.deleted,
+        equal: st.equal,
+        rows,
+    }
+}
+
+/// Pairs consecutive removed/added runs into side-by-side `SplitPair` rows.
+pub fn build_split_pairs(rows: [DiffLine]) -> Vec<SplitPair> {
+    let pairs: Vec<SplitPair> = Vec.new<SplitPair>()
+    let i: u64 = 0u64
+    let n: u64 = rows.len
+    while i < n {
+        if rows[i].kind is .Context {
+            pairs.push(SplitPair {
+                left_kind: .Context,
+                left_no: rows[i].old_no,
+                left_text: rows[i].text.clone(),
+                right_kind: .Context,
+                right_no: rows[i].new_no,
+                right_text: rows[i].text.clone(),
+            })
+            i = i + 1u64
+            continue
+        }
+        let rem_start: u64 = i
+        while i < n && rows[i].kind is .Removed {
+            i = i + 1u64
+        }
+        let rem_end: u64 = i
+        let add_start: u64 = i
+        while i < n && rows[i].kind is .Added {
+            i = i + 1u64
+        }
+        let add_end: u64 = i
+        let rem_len: u64 = rem_end - rem_start
+        let add_len: u64 = add_end - add_start
+        let span: u64 = if rem_len > add_len { rem_len } else { add_len }
+        for k in 0u64..span {
+            let lk: DiffRowKind = if k < rem_len { .Removed } else { .Empty }
+            let lno: Option<u64> = if k < rem_len { rows[rem_start + k].old_no } else { .None }
+            let ltxt: str = if k < rem_len { rows[rem_start + k].text.clone() } else { "" }
+
+            let rk: DiffRowKind = if k < add_len { .Added } else { .Empty }
+            let rno: Option<u64> = if k < add_len { rows[add_start + k].new_no } else { .None }
+            let rtxt: str = if k < add_len { rows[add_start + k].text.clone() } else { "" }
+
+            pairs.push(SplitPair {
+                left_kind: lk,
+                left_no: lno,
+                left_text: ltxt,
+                right_kind: rk,
+                right_no: rno,
+                right_text: rtxt,
+            })
+        }
+        if span == 0u64 {
+            i = i + 1u64
+        }
+    }
+    pairs
+}
+
+priv fn fmt_opt_line(n: Option<u64>) -> str {
+    match n {
+        .Some(v) => "${v}",
+        .None => " ",
+    }
+}
+
+priv fn diff_added_colors(pal: bloodstained_themes.Palette) -> (ui.Color, ui.Color) {
+    if pal.is_dark {
+        (bloodstained_themes.rgba(0x2EA04328u32), bloodstained_themes.rgb(0x56D364u32))
+    } else {
+        (bloodstained_themes.rgba(0x1F5E431Fu32), bloodstained_themes.rgb(0x1F5E43u32))
+    }
+}
+
+/// Renders a unified or side-by-side line diff using Blood's `diff` package.
+/// Added lines use green/accent tint, removed lines use crimson tint, and line numbers render in tabular mono.
+pub fn draw_diff_viewer<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    old_text: str,
+    new_text: str,
+    mode: DiffMode,
+    pal: bloodstained_themes.Palette,
+) {
+    let model = compute_diff_model(old_text, new_text)
+    let (add_bg, add_fg) = diff_added_colors(pal)
+    let rem_bg = pal.crimson_tint
+    let rem_fg = pal.crimson
+
+    let frame_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let hdr_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 7.0),
+        bg: .Some(pal.elevated),
+        ..ui.Style.plain()
+    })
+    let mode_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let num_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let ctx_row_st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), bg: .Some(pal.surface), ..ui.Style.plain() })
+    let add_row_st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), bg: .Some(add_bg), ..ui.Style.plain() })
+    let rem_row_st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), bg: .Some(rem_bg), ..ui.Style.plain() })
+    let empty_row_st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 2.0), bg: .Some(bloodstained_themes.with_alpha(pal.rail, 0.5)), ..ui.Style.plain() })
+
+    let ctx_txt_st = v.style(ui.Style { color: .Some(pal.ink), font: bloodstained_themes.font_for(.MonoSm), ..ui.Style.plain() })
+    let add_txt_st = v.style(ui.Style { color: .Some(add_fg), font: bloodstained_themes.font_for(.MonoSm), ..ui.Style.plain() })
+    let rem_txt_st = v.style(ui.Style { color: .Some(rem_fg), font: bloodstained_themes.font_for(.MonoSm), ..ui.Style.plain() })
+    let sign_ctx_st = v.style(ui.Style { color: .Some(pal.ink_muted), font: bloodstained_themes.font_for(.MonoSm), ..ui.Style.plain() })
+    let empty_msg_st = v.style(ui.Style { color: .Some(pal.ink_muted), font: bloodstained_themes.font_for(.Sm), ..ui.Style.plain() })
+
+    let mode_label = match mode { .Unified => "Unified", .Split => "Split" }
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: frame_st }, |mut v| {
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween, style: hdr_st }, |mut v| {
+            v.row("stats", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                bloodstained_kit.draw_pill(mut v, "added", "+${model.added}", add_bg, add_fg, bloodstained_themes.with_alpha(add_fg, 0.35))
+                bloodstained_kit.draw_pill(mut v, "removed", "-${model.removed}", rem_bg, rem_fg, bloodstained_themes.with_alpha(rem_fg, 0.35))
+            })
+            v.text("mode", mode_label, mode_st)
+        })
+        bloodstained_kit.draw_divider(mut v, "hdr_rule", pal)
+
+        if model.rows.is_empty() {
+            v.row("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(16.0), justify: .Center }, |mut v| {
+                v.text("msg", "No differences", empty_msg_st)
+            })
+        } else {
+            v.scroll("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 2.0) }, |mut v| {
+                match mode {
+                    .Unified => {
+                        for ri in 0u64..model.rows.len() {
+                            let row = model.rows[ri]
+                            let (rst, sst, tst, sign) = match row.kind {
+                                .Added => (add_row_st, add_txt_st, add_txt_st, "+"),
+                                .Removed => (rem_row_st, rem_txt_st, rem_txt_st, "-"),
+                                .Context => (ctx_row_st, sign_ctx_st, ctx_txt_st, " "),
+                                .Empty => (empty_row_st, sign_ctx_st, ctx_txt_st, " "),
+                            }
+                            let display_txt = if row.text.is_empty() { " " } else { row.text }
+                            v.row_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: rst }, |mut v| {
+                                v.text_box("old", fmt_opt_line(row.old_no), .Fixed { pt: 32.0 }, .Hug, num_st)
+                                v.text_box("new", fmt_opt_line(row.new_no), .Fixed { pt: 32.0 }, .Hug, num_st)
+                                v.text_box("sig", sign, .Fixed { pt: 12.0 }, .Hug, sst)
+                                v.text_box("txt", display_txt, .Fill, .Hug, tst)
+                            })
+                        }
+                    },
+                    .Split => {
+                        let pairs = build_split_pairs(model.rows.view_of())
+                        for pi in 0u64..pairs.len() {
+                            let p = pairs[pi]
+                            let (lrst, lsign_st, ltxt_st, lsign) = match p.left_kind {
+                                .Removed => (rem_row_st, rem_txt_st, rem_txt_st, "-"),
+                                .Context => (ctx_row_st, sign_ctx_st, ctx_txt_st, " "),
+                                .Added => (add_row_st, add_txt_st, add_txt_st, "+"),
+                                .Empty => (empty_row_st, sign_ctx_st, ctx_txt_st, " "),
+                            }
+                            let (rrst, rsign_st, rtxt_st, rsign) = match p.right_kind {
+                                .Added => (add_row_st, add_txt_st, add_txt_st, "+"),
+                                .Context => (ctx_row_st, sign_ctx_st, ctx_txt_st, " "),
+                                .Removed => (rem_row_st, rem_txt_st, rem_txt_st, "-"),
+                                .Empty => (empty_row_st, sign_ctx_st, ctx_txt_st, " "),
+                            }
+                            let ltxt = if p.left_text.is_empty() { " " } else { p.left_text }
+                            let rtxt = if p.right_text.is_empty() { " " } else { p.right_text }
+
+                            v.row_ix(pi, ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center }, |mut v| {
+                                v.row("left", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, style: lrst }, |mut v| {
+                                    v.text_box("ln", fmt_opt_line(p.left_no), .Fixed { pt: 30.0 }, .Hug, num_st)
+                                    v.text_box("sig", lsign, .Fixed { pt: 10.0 }, .Hug, lsign_st)
+                                    v.text_box("txt", ltxt, .Fill, .Hug, ltxt_st)
+                                })
+                                let div_st = v.style(ui.Style { bg: .Some(pal.rule_subtle), ..ui.Style.plain() })
+                                v.rect("mid", ui.Box.fixed(1.0, 18.0).with_style(div_st))
+                                v.row("right", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, style: rrst }, |mut v| {
+                                    v.text_box("rn", fmt_opt_line(p.right_no), .Fixed { pt: 30.0 }, .Hug, num_st)
+                                    v.text_box("sig", rsign, .Fixed { pt: 10.0 }, .Hug, rsign_st)
+                                    v.text_box("txt", rtxt, .Fill, .Hug, rtxt_st)
+                                })
+                            })
+                        }
+                    },
+                }
+            })
+        }
+    })
+}

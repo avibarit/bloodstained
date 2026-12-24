@@ -1,0 +1,433 @@
+namespace bloodstained_studio
+
+priv const TL_LABEL_W: f32 = 128.0
+priv const TL_LANE_W: f32 = 520.0
+priv const TL_RULER_H: f32 = 28.0
+priv const TL_TRACK_H: f32 = 38.0
+priv const TL_CLIP_PAD_Y: f32 = 6.0
+
+/// A single timed clip bar displayed inside a `TimelineTrack`.
+pub struct TimelineClip {
+    pub id: u64,
+    pub label: str,
+    pub start_s: f32,
+    pub duration_s: f32,
+    pub color: ui.Color,
+    pub selected: bool,
+}
+
+/// Constructs a new `TimelineClip`.
+pub fn TimelineClip.new(
+    id: u64,
+    move label: str,
+    start_s: f32,
+    duration_s: f32,
+    color: ui.Color,
+    selected: bool,
+) -> TimelineClip {
+    TimelineClip { id, label, start_s, duration_s, color, selected }
+}
+
+/// A named horizontal lane containing zero or more `TimelineClip` bars.
+pub struct TimelineTrack {
+    pub name: str,
+    pub clips: Vec<TimelineClip>,
+}
+
+/// Constructs a new `TimelineTrack`.
+pub fn TimelineTrack.new(move name: str, move clips: Vec<TimelineClip>) -> TimelineTrack {
+    TimelineTrack { name, clips }
+}
+
+/// Clamps `playhead_s` into `[0.0, total_s]`, returning `0.0` for non-finite or non-positive bounds.
+pub fn clamp_playhead_s(playhead_s: f32, total_s: f32) -> f32 {
+    if !std.f32.is_finite(total_s) || total_s <= 0.0 || !std.f32.is_finite(playhead_s) {
+        return 0.0
+    }
+    if playhead_s < 0.0 {
+        return 0.0
+    }
+    if playhead_s > total_s {
+        return total_s
+    }
+    playhead_s
+}
+
+/// Selects a clean major ruler tick interval in seconds for `total_s`.
+pub fn timeline_tick_step(total_s: f32) -> f32 {
+    let safe = if std.f32.is_finite(total_s) && total_s > 0.0 { total_s } else { 1.0 }
+    if safe <= 2.0 {
+        0.5
+    } else if safe <= 6.0 {
+        1.0
+    } else if safe <= 15.0 {
+        2.0
+    } else if safe <= 30.0 {
+        5.0
+    } else if safe <= 60.0 {
+        10.0
+    } else if safe <= 180.0 {
+        30.0
+    } else {
+        60.0
+    }
+}
+
+priv fn tl_format_time(s: f32) -> str {
+    let clamped = if std.f32.is_finite(s) && s > 0.0 { s } else { 0.0 }
+    let tenths: u64 = std.f32.round(clamped * 10.0).to_u64()
+    let whole: u64 = tenths / 10u64
+    let frac: u64 = tenths % 10u64
+    if frac == 0u64 {
+        "${whole}s"
+    } else {
+        "${whole}.${frac}s"
+    }
+}
+
+priv fn tl_fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    if w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let p0 = ui.canvas.Pt.new(x, y)
+    let p1 = ui.canvas.Pt.new(x + w, y)
+    let p2 = ui.canvas.Pt.new(x + w, y + h)
+    let p3 = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(p0, p1, p2, color, 0u32)
+    c.tri_solid(p0, p2, p3, color, 0u32)
+}
+
+priv fn tl_stroke_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    if w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let p0 = ui.canvas.Pt.new(x, y)
+    let p1 = ui.canvas.Pt.new(x + w, y)
+    let p2 = ui.canvas.Pt.new(x + w, y + h)
+    let p3 = ui.canvas.Pt.new(x, y + h)
+    c.line(p0, p1, st)
+    c.line(p1, p2, st)
+    c.line(p2, p3, st)
+    c.line(p3, p0, st)
+}
+
+priv fn tl_clip_span_px(clip: TimelineClip, safe_total: f32, lane_w: f32) -> Option<(f32, f32)> {
+    if !std.f32.is_finite(clip.start_s) || !std.f32.is_finite(clip.duration_s) || clip.duration_s <= 0.0 {
+        return .None
+    }
+    let raw_start = clip.start_s
+    let raw_end = clip.start_s + clip.duration_s
+    if raw_end <= 0.0 || raw_start >= safe_total {
+        return .None
+    }
+    let c_start = if raw_start < 0.0 { 0.0 } else { raw_start }
+    let c_end = if raw_end > safe_total { safe_total } else { raw_end }
+    let x = (c_start / safe_total) * lane_w
+    let w = std.f32.max(3.0, ((c_end - c_start) / safe_total) * lane_w)
+    let max_w = lane_w - x
+    if max_w <= 0.0 {
+        return .None
+    }
+    .Some((x, std.f32.min(w, max_w)))
+}
+
+priv fn tl_paint_ruler(
+    mut c: ui.canvas.Ctx,
+    lane_w: f32,
+    ruler_h: f32,
+    safe_total: f32,
+    step_s: f32,
+    playhead_x: f32,
+    pal: bloodstained_themes.Palette,
+) {
+    tl_fill_rect(mut c, 0.0, 0.0, lane_w, ruler_h, pal.elevated)
+
+    let major_st = ui.canvas.StrokeStyle { width: 1.0, ink: pal.rule, caps: 0u32 }
+    let minor_st = ui.canvas.StrokeStyle { width: 0.75, ink: pal.rule_subtle, caps: 0u32 }
+    let minor_step = step_s * 0.25
+    let max_minor: u64 = (safe_total / minor_step).to_u64()
+
+    for mi in 0u64..=max_minor {
+        let t = mi.to_f32() * minor_step
+        if t > safe_total + 0.0001 {
+            break
+        }
+        let x = (t / safe_total) * lane_w
+        if (mi % 4u64) == 0u64 {
+            c.line(ui.canvas.Pt.new(x, ruler_h - 10.0), ui.canvas.Pt.new(x, ruler_h), major_st)
+        } else {
+            c.line(ui.canvas.Pt.new(x, ruler_h - 5.0), ui.canvas.Pt.new(x, ruler_h), minor_st)
+        }
+    }
+
+    // Bottom hairline rule.
+    c.line(ui.canvas.Pt.new(0.0, ruler_h - 0.5), ui.canvas.Pt.new(lane_w, ruler_h - 0.5), major_st)
+
+    // Playhead cap inverted triangle.
+    let cx = std.f32.max(5.0, std.f32.min(lane_w - 5.0, playhead_x))
+    let tip = ui.canvas.Pt.new(cx, ruler_h)
+    let left = ui.canvas.Pt.new(cx - 5.5, ruler_h - 9.0)
+    let right = ui.canvas.Pt.new(cx + 5.5, ruler_h - 9.0)
+    c.tri_solid(tip, left, right, pal.accent, 0u32)
+}
+
+priv fn tl_paint_lane(
+    mut c: ui.canvas.Ctx,
+    lane_w: f32,
+    track_h: f32,
+    safe_total: f32,
+    step_s: f32,
+    row_alt: bool,
+    clips: [TimelineClip],
+    pal: bloodstained_themes.Palette,
+) {
+    let bg = if row_alt {
+        bloodstained_themes.with_alpha(pal.elevated, if pal.is_dark { 0.45 } else { 0.55 })
+    } else {
+        pal.surface
+    }
+    tl_fill_rect(mut c, 0.0, 0.0, lane_w, track_h, bg)
+
+    // Subtle vertical major tick gridlines.
+    let grid_st = ui.canvas.StrokeStyle {
+        width: 0.75,
+        ink: bloodstained_themes.with_alpha(pal.rule_subtle, if pal.is_dark { 0.55 } else { 0.70 }),
+        caps: 0u32,
+    }
+    let max_major: u64 = (safe_total / step_s).to_u64()
+    for ti in 1u64..=max_major {
+        let t = ti.to_f32() * step_s
+        if t < safe_total {
+            let x = (t / safe_total) * lane_w
+            c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, track_h), grid_st)
+        }
+    }
+
+    // Bottom lane divider.
+    let div_st = ui.canvas.StrokeStyle { width: 0.75, ink: pal.rule_subtle, caps: 0u32 }
+    c.line(ui.canvas.Pt.new(0.0, track_h - 0.5), ui.canvas.Pt.new(lane_w, track_h - 0.5), div_st)
+
+    // Draw proportional clip bars.
+    let bar_y = TL_CLIP_PAD_Y
+    let bar_h = track_h - TL_CLIP_PAD_Y * 2.0
+    for ci in 0u64..clips.len {
+        let clip = clips[ci]
+        let span = tl_clip_span_px(clip, safe_total, lane_w)
+        if span is .Some(pair) {
+            let (x, w) = pair
+            if clip.selected {
+                let halo = bloodstained_themes.with_alpha(clip.color, if pal.is_dark { 0.30 } else { 0.22 })
+                tl_fill_rect(mut c, x - 2.0, bar_y - 2.0, w + 4.0, bar_h + 4.0, halo)
+            }
+            let fill_alpha = if clip.selected {
+                if pal.is_dark { 0.44 } else { 0.32 }
+            } else {
+                if pal.is_dark { 0.26 } else { 0.18 }
+            }
+            tl_fill_rect(mut c, x, bar_y, w, bar_h, bloodstained_themes.with_alpha(clip.color, fill_alpha))
+
+            // Solid left accent cap bar.
+            let cap_w = std.f32.min(3.5, w)
+            tl_fill_rect(mut c, x, bar_y, cap_w, bar_h, clip.color)
+
+            let border_st = ui.canvas.StrokeStyle {
+                width: if clip.selected { 1.75 } else { 1.0 },
+                ink: if clip.selected { clip.color } else { bloodstained_themes.with_alpha(clip.color, 0.72) },
+                caps: 0u32,
+            }
+            tl_stroke_rect(mut c, x, bar_y, w, bar_h, border_st)
+        }
+    }
+}
+
+/// Renders a multi-track timeline widget with a time ruler header, left track label column,
+/// proportional clip bars with selection states, and a crisp vertical accent playhead indicator.
+pub fn draw_timeline<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    tracks: [TimelineTrack],
+    total_s: f32,
+    playhead_s: f32,
+    pal: bloodstained_themes.Palette,
+) {
+    let safe_total = if std.f32.is_finite(total_s) && total_s > 0.0 { total_s } else { 1.0 }
+    let clamped_ph = clamp_playhead_s(playhead_s, safe_total)
+    let step_s = timeline_tick_step(safe_total)
+    let playhead_x = (clamped_ph / safe_total) * TL_LANE_W
+    let total_w = TL_LABEL_W + TL_LANE_W
+    let row_count: u64 = if tracks.len == 0u64 { 1u64 } else { tracks.len }
+    let body_h: f32 = row_count.to_f32() * TL_TRACK_H
+
+    let total_clips: u64 = 0u64
+    for ti in 0u64..tracks.len {
+        total_clips += tracks[ti].clips.len()
+    }
+
+    let frame_st = v.style(bloodstained_themes.card_style(pal))
+    let hdr_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let tick_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xxs),
+        ..ui.Style.plain()
+    })
+    let track_lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let clip_lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let label_hdr_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 0.0),
+        bg: .Some(pal.rail),
+        border_w: 0.75,
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let label_cell_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 0.0),
+        bg: .Some(pal.rail),
+        border_w: 0.75,
+        border: .Some(pal.rule_subtle),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let shell_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_SM,
+        border_w: 1.0,
+        border: .Some(pal.rule),
+        bg: .Some(pal.surface),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0, style: frame_st }, |mut v| {
+        // Header strip with summary counts and clamped playhead readout.
+        v.row("hdr", ui.Box { w: .Fixed { pt: total_w }, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.text("heading", "Timeline", hdr_st)
+                v.text("counts", "${tracks.len} tracks · ${total_clips} clips", meta_st)
+            })
+            bloodstained_kit.draw_pill(
+                mut v,
+                "playhead_readout",
+                "${tl_format_time(clamped_ph)} / ${tl_format_time(safe_total)}",
+                pal.accent_tint,
+                pal.accent,
+                bloodstained_themes.with_alpha(pal.accent, 0.35),
+            )
+        })
+
+        // Main bordered timeline frame (ruler + track lanes + playhead stem).
+        v.col("shell", ui.Box { w: .Fixed { pt: total_w }, h: .Hug, gap: 0.0, style: shell_st }, |mut v| {
+            // Time ruler header.
+            v.row("ruler_row", ui.Box { w: .Fixed { pt: total_w }, h: .Fixed { pt: TL_RULER_H }, gap: 0.0 }, |mut v| {
+                v.row("lbl_hdr", ui.Box { w: .Fixed { pt: TL_LABEL_W }, h: .Fixed { pt: TL_RULER_H }, align: .Center, style: label_hdr_st }, |mut v| {
+                    v.text("txt", "TRACKS", tick_st)
+                })
+                v.stack("ruler_stack", ui.Box { w: .Fixed { pt: TL_LANE_W }, h: .Fixed { pt: TL_RULER_H } }, |mut v| {
+                    v.canvas_static("ruler_canvas", ui.Size { w: TL_LANE_W, h: TL_RULER_H }, |mut c| {
+                        tl_paint_ruler(mut c, TL_LANE_W, TL_RULER_H, safe_total, step_s, playhead_x, pal)
+                    })
+                    let max_major: u64 = (safe_total / step_s).to_u64()
+                    for ti in 0u64..=max_major {
+                        let t = ti.to_f32() * step_s
+                        if t > safe_total + 0.0001 {
+                            break
+                        }
+                        let raw_x = (t / safe_total) * TL_LANE_W + 4.0
+                        let lx = std.f32.min(TL_LANE_W - 34.0, raw_x)
+                        let pad = ui.Insets { left: lx, top: 4.0, right: 0.0, bottom: 0.0, specified: true }
+                        let stamp = tl_format_time(t)
+                        v.row_ix(ti, ui.Box { w: .Fixed { pt: TL_LANE_W }, h: .Fixed { pt: TL_RULER_H }, pad: pad, align: .Start }, |mut v| {
+                            v.text("t", stamp, tick_st)
+                        })
+                    }
+                })
+            })
+
+            // Stacked track rows with continuous vertical playhead indicator overlay.
+            v.stack("body", ui.Box { w: .Fixed { pt: total_w }, h: .Fixed { pt: body_h } }, |mut v| {
+                v.col("rows", ui.Box { w: .Fixed { pt: total_w }, h: .Fixed { pt: body_h }, gap: 0.0 }, |mut v| {
+                    if tracks.len == 0u64 {
+                        v.row("empty_row", ui.Box { w: .Fixed { pt: total_w }, h: .Fixed { pt: TL_TRACK_H }, gap: 0.0 }, |mut v| {
+                            v.row("lbl", ui.Box { w: .Fixed { pt: TL_LABEL_W }, h: .Fixed { pt: TL_TRACK_H }, align: .Center, style: label_cell_st }, |mut v| {
+                                v.text("txt", "—", meta_st)
+                            })
+                            v.row("lane", ui.Box { w: .Fixed { pt: TL_LANE_W }, h: .Fixed { pt: TL_TRACK_H }, align: .Center, justify: .Center }, |mut v| {
+                                v.text("empty_lbl", "No tracks", meta_st)
+                            })
+                        })
+                    } else {
+                        for ti in 0u64..tracks.len {
+                            let track_name = tracks[ti].name.clone()
+                            let row_alt = (ti % 2u64) == 1u64
+                            v.row_ix(ti, ui.Box { w: .Fixed { pt: total_w }, h: .Fixed { pt: TL_TRACK_H }, gap: 0.0 }, |mut v| {
+                                v.row("lbl", ui.Box { w: .Fixed { pt: TL_LABEL_W }, h: .Fixed { pt: TL_TRACK_H }, align: .Center, style: label_cell_st }, |mut v| {
+                                    v.text_box("name", track_name, .Fixed { pt: TL_LABEL_W - 20.0 }, .Hug, track_lbl_st)
+                                })
+                                v.stack("lane", ui.Box { w: .Fixed { pt: TL_LANE_W }, h: .Fixed { pt: TL_TRACK_H } }, |mut v| {
+                                    v.canvas_static("clips_canvas", ui.Size { w: TL_LANE_W, h: TL_TRACK_H }, |mut c| {
+                                        let clips_view = tracks[ti].clips.view_of()
+                                        tl_paint_lane(mut c, TL_LANE_W, TL_TRACK_H, safe_total, step_s, row_alt, clips_view, pal)
+                                    })
+                                    let clips_view = tracks[ti].clips.view_of()
+                                    for ci in 0u64..clips_view.len {
+                                        let clip = clips_view[ci]
+                                        let span = tl_clip_span_px(clip, safe_total, TL_LANE_W)
+                                        if span is .Some(pair) {
+                                            let (x, w) = pair
+                                            if w >= 24.0 && !clip.label.is_empty() {
+                                                let pad = ui.Insets {
+                                                    left: x + 7.0,
+                                                    top: TL_CLIP_PAD_Y + 4.0,
+                                                    right: 0.0,
+                                                    bottom: 0.0,
+                                                    specified: true,
+                                                }
+                                                let lbl = clip.label.clone()
+                                                let tw = std.f32.max(10.0, w - 10.0)
+                                                v.row_ix(ci, ui.Box { w: .Fixed { pt: TL_LANE_W }, h: .Fixed { pt: TL_TRACK_H }, pad: pad, align: .Start }, |mut v| {
+                                                    v.text_box("lbl", lbl, .Fixed { pt: tw }, .Fixed { pt: 18.0 }, clip_lbl_st)
+                                                })
+                                            }
+                                        }
+                                    }
+                                })
+                            })
+                        }
+                    }
+                })
+
+                // Vertical accent playhead stem spanning all tracks continuously.
+                v.canvas_static("playhead", ui.Size { w: total_w, h: body_h }, |mut c| {
+                    let px = TL_LABEL_W + std.f32.max(1.0, std.f32.min(TL_LANE_W - 1.0, playhead_x))
+                    let glow_st = ui.canvas.StrokeStyle {
+                        width: 5.0,
+                        ink: bloodstained_themes.with_alpha(pal.accent, 0.20),
+                        caps: 0u32,
+                    }
+                    let line_st = ui.canvas.StrokeStyle {
+                        width: 2.0,
+                        ink: pal.accent,
+                        caps: 0u32,
+                    }
+                    c.line(ui.canvas.Pt.new(px, 0.0), ui.canvas.Pt.new(px, body_h), glow_st)
+                    c.line(ui.canvas.Pt.new(px, 0.0), ui.canvas.Pt.new(px, body_h), line_st)
+                })
+            })
+        })
+    })
+}

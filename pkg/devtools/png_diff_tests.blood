@@ -1,0 +1,165 @@
+/// Tests for PNG pixel-diff, heatmap rendering, and CLI entry point.
+namespace bloodstained_devtools
+
+priv fn make_solid_image(w: u32, h: u32, r: u8, g: u8, b: u8, a: u8) -> image.Image {
+    let total = w.to_u64() * h.to_u64()
+    let pixels: Vec<u8> = Vec.filled(total * 4u64, 0u8)
+    for i in 0u64..total {
+        let base = i * 4u64
+        pixels[base] = r
+        pixels[base + 1u64] = g
+        pixels[base + 2u64] = b
+        pixels[base + 3u64] = a
+    }
+    image.Image { w, h, pixels }
+}
+
+priv fn set_px(mut img: image.Image, x: u32, y: u32, r: u8, g: u8, b: u8, a: u8) {
+    let base = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    img.pixels[base] = r
+    img.pixels[base + 1u64] = g
+    img.pixels[base + 2u64] = b
+    img.pixels[base + 3u64] = a
+}
+
+priv fn approx_eq_png(a: f32, b: f32, eps: f32) -> bool {
+    let d = a - b
+    (if d < 0.0 { 0.0 - d } else { d }) <= eps
+}
+
+test "diff_png_bytes reports identical PNGs with zero diff" {
+    let img = make_solid_image(4u32, 3u32, 120u8, 180u8, 240u8, 255u8)
+    let png = image.png_encode(img) catch { _ => { assert false; return } }
+    let res = diff_png_bytes(png, png, 0u8) catch { _ => { assert false; return } }
+    assert res.width_a == 4u32
+    assert res.height_a == 3u32
+    assert res.width_b == 4u32
+    assert res.height_b == 3u32
+    assert !res.size_mismatch
+    assert res.matches()
+    assert res.diff.total_pixels == 12u64
+    assert res.diff.changed_pixels == 0u64
+    assert res.diff.max_channel_diff == 0u8
+    assert res.diff.diff_ratio == 0.0
+}
+
+test "diff_png_bytes respects channel tolerance" {
+    let a = make_solid_image(2u32, 2u32, 100u8, 100u8, 100u8, 255u8)
+    let b = make_solid_image(2u32, 2u32, 100u8, 100u8, 100u8, 255u8)
+    set_px(mut b, 1u32, 0u32, 103u8, 98u8, 100u8, 255u8)
+
+    let png_a = image.png_encode(a) catch { _ => { assert false; return } }
+    let png_b = image.png_encode(b) catch { _ => { assert false; return } }
+
+    let tolerant = diff_png_bytes(png_a, png_b, 3u8) catch { _ => { assert false; return } }
+    assert !tolerant.size_mismatch
+    assert tolerant.matches()
+    assert tolerant.diff.max_channel_diff == 3u8
+    assert tolerant.diff.changed_pixels == 0u64
+
+    let strict = diff_png_bytes(png_a, png_b, 2u8) catch { _ => { assert false; return } }
+    assert !strict.size_mismatch
+    assert !strict.matches()
+    assert strict.diff.changed_pixels == 1u64
+    assert approx_eq_png(strict.diff.diff_ratio, 0.25, 0.0001)
+}
+
+test "diff_png_bytes detects differing pixels and mismatched dimensions" {
+    let a = make_solid_image(2u32, 2u32, 50u8, 60u8, 70u8, 255u8)
+    let b = make_solid_image(2u32, 2u32, 50u8, 60u8, 70u8, 255u8)
+    set_px(mut b, 0u32, 1u32, 200u8, 60u8, 70u8, 255u8)
+    let png_a = image.png_encode(a) catch { _ => { assert false; return } }
+    let png_b = image.png_encode(b) catch { _ => { assert false; return } }
+
+    let diff = diff_png_bytes(png_a, png_b, 0u8) catch { _ => { assert false; return } }
+    assert !diff.size_mismatch
+    assert diff.diff.total_pixels == 4u64
+    assert diff.diff.changed_pixels == 1u64
+    assert diff.diff.max_channel_diff == 150u8
+    assert approx_eq_png(diff.diff.diff_ratio, 0.25, 0.0001)
+
+    // Mismatched dimensions: 2x2 vs 4x2 => max area 8, overlap 4 (all matching), non-overlap 4 (changed).
+    let wide = make_solid_image(4u32, 2u32, 50u8, 60u8, 70u8, 255u8)
+    let png_wide = image.png_encode(wide) catch { _ => { assert false; return } }
+    let mism = diff_png_bytes(png_a, png_wide, 0u8) catch { _ => { assert false; return } }
+    assert mism.size_mismatch
+    assert !mism.matches()
+    assert !mism.within_pct(100.0)
+    assert mism.width_a == 2u32 && mism.height_a == 2u32
+    assert mism.width_b == 4u32 && mism.height_b == 2u32
+    assert mism.diff.total_pixels == 8u64
+    assert mism.diff.changed_pixels == 4u64
+    assert mism.diff.max_channel_diff == 255u8
+    assert approx_eq_png(mism.diff.diff_ratio, 0.5, 0.0001)
+}
+
+test "render_diff_heatmap dims matches, highlights diffs, and round-trips through PNG" {
+    let a = make_solid_image(2u32, 2u32, 200u8, 200u8, 200u8, 255u8)
+    let b = make_solid_image(3u32, 2u32, 200u8, 200u8, 200u8, 255u8)
+    set_px(mut b, 1u32, 0u32, 0u8, 200u8, 200u8, 255u8)
+
+    let hm = render_diff_heatmap(a, b, 4u8)
+    assert hm.w == 3u32 && hm.h == 2u32
+
+    let encoded = image.png_encode(hm) catch { _ => { assert false; return } }
+    let decoded = image.decode(encoded, image.Caps.default()) catch { _ => { assert false; return } }
+    assert decoded.w == 3u32 && decoded.h == 2u32
+
+    // (0,0) matches => dimmed grayscale around 200 * 0.35 = 70.
+    let px = decoded.pixels.view_of()
+    assert px[0] == 70u8 && px[1] == 70u8 && px[2] == 70u8 && px[3] == 255u8
+
+    // (1,0) differs => bright crimson/magenta (R=255, G>=32, B>=96, A=255).
+    let d1 = 4u64
+    assert px[d1] == 255u8 && px[d1 + 1u64] >= 32u8 && px[d1 + 2u64] >= 96u8 && px[d1 + 3u64] == 255u8
+
+    // (2,0) out of bounds in a => bright crimson/magenta.
+    let d2 = 8u64
+    assert px[d2] == 255u8 && px[d2 + 1u64] == 64u8 && px[d2 + 2u64] == 160u8 && px[d2 + 3u64] == 255u8
+}
+
+test "snap_diff_run passes, fails, writes heatmap, and handles bad args" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let a = make_solid_image(4u32, 4u32, 100u8, 100u8, 100u8, 255u8)
+        let b = make_solid_image(4u32, 4u32, 100u8, 100u8, 100u8, 255u8)
+        set_px(mut b, 0u32, 0u32, 255u8, 0u8, 0u8, 255u8)
+
+        let png_a = image.png_encode(a) catch { _ => { assert false; return } }
+        let png_b = image.png_encode(b) catch { _ => { assert false; return } }
+        std.sys.Fs.write("a.png", png_a) catch { std.sys.IoError { .. } => { assert false; return } }
+        std.sys.Fs.write("b.png", png_b) catch { std.sys.IoError { .. } => { assert false; return } }
+
+        // Pass when identical.
+        let args_pass: [str; 2] = ["a.png", "a.png"]
+        let rc_pass = snap_diff_run(args_pass)
+        assert rc_pass == 0u8
+        let out_pass = std.sys.Stdio.Capture.stdout_text() catch { std.Malformed { .. } => { assert false; return } }
+        assert out_pass.starts_with("PASS a=4x4 b=4x4 changed=0/16 (0.00%)")
+
+        // Fail when 1/16 (6.25%) exceeds default 5.0%, and emit heatmap.
+        std.sys.Stdio.Capture.clear_stdout()
+        let args_fail: [str; 6] = ["a.png", "b.png", "--tolerance", "4", "--heatmap", "hm.png"]
+        let rc_fail = snap_diff_run(args_fail)
+        assert rc_fail == 1u8
+        let out_fail = std.sys.Stdio.Capture.stdout_text() catch { std.Malformed { .. } => { assert false; return } }
+        assert out_fail.starts_with("FAIL a=4x4 b=4x4 changed=1/16 (6.25%)")
+
+        let hm_bytes = std.sys.Fs.read_regular_bounded("hm.png", 1024u64 * 1024u64) catch {
+            std.sys.IoError { .. } => { assert false; return }
+        }
+        let hm_dec = image.decode(hm_bytes.view_of(), image.Caps.default()) catch {
+            _ => { assert false; return }
+        }
+        assert hm_dec.w == 4u32 && hm_dec.h == 4u32
+
+        // Pass when --max-diff-pct covers 6.25%.
+        let args_ok_pct: [str; 4] = ["a.png", "b.png", "--max-diff-pct", "10.0"]
+        assert snap_diff_run(args_ok_pct) == 0u8
+
+        // Bad args and missing file return 2.
+        let args_bad: [str; 1] = ["only_one.png"]
+        assert snap_diff_run(args_bad) == 2u8
+        let args_missing: [str; 2] = ["missing.png", "b.png"]
+        assert snap_diff_run(args_missing) == 2u8
+    }
+}

@@ -1,0 +1,322 @@
+/// Pure-Blood pixel diffing and headless frame runner for `bloodstained_devtools`.
+/// Wraps `ui.Scene`, `ui.FakeShell`, `ui.OutlineText`, and `ui.lint_layout` (which runs
+/// `ui.audit_frame_panes` and slab caliper checks) with zero OS or FFI dependencies.
+namespace bloodstained_devtools
+
+/// Formats a finite `f32` with one decimal place (e.g. `16.7`, `-2.5`).
+fn fmt_fixed1(v: f32) -> str {
+    if !std.f32.is_finite(v) { return "0.0" }
+    let out = ""
+    let neg = v < 0.0
+    let mag = if neg { 0.0 - v } else { v }
+    let scaled = (mag * 10.0 + 0.5).to_u64()
+    let whole = scaled / 10u64
+    let frac = scaled % 10u64
+    if neg && scaled > 0u64 { out.push("-") }
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    std.text.push_u64(mut out, frac)
+    out
+}
+
+/// Formats a finite `f32` with two decimal places (e.g. `1.25`, `-0.50`).
+fn fmt_fixed2(v: f32) -> str {
+    if !std.f32.is_finite(v) { return "0.00" }
+    let out = ""
+    let neg = v < 0.0
+    let mag = if neg { 0.0 - v } else { v }
+    let scaled = (mag * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100u64
+    let frac = scaled % 100u64
+    if neg && scaled > 0u64 { out.push("-") }
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    if frac < 10u64 { out.push("0") }
+    std.text.push_u64(mut out, frac)
+    out
+}
+
+/// Result of comparing two RGBA8 pixel buffers with `diff_rgba`.
+@derive(Eq, Copy)
+pub struct PixelDiff {
+    pub total_pixels: u64
+    pub changed_pixels: u64
+    pub max_channel_diff: u8
+    pub mean_abs_diff: f32
+    pub diff_ratio: f32
+}
+
+/// Returns `true` when zero pixels exceeded the comparison tolerance.
+@budget(max_heap_allocs: 0)
+pub fn PixelDiff.matches(d: PixelDiff) -> bool {
+    d.changed_pixels == 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn abs_diff_u8(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// Compares two RGBA8 pixel buffers channel-by-channel.
+/// Any pixel whose maximum channel delta exceeds `tolerance` increments `changed_pixels`.
+/// When buffer lengths differ, every unmatched pixel is counted as changed with max delta `255`.
+@budget(max_heap_allocs: 0)
+pub fn diff_rgba(a: [u8], b: [u8], tolerance: u8) -> PixelDiff {
+    let min_bytes = std.num.min<u64>(a.len(), b.len())
+    let max_bytes = std.num.max<u64>(a.len(), b.len())
+    let min_pixels = min_bytes / 4u64
+    let total_pixels = (max_bytes + 3u64) / 4u64
+    if total_pixels == 0u64 {
+        return PixelDiff {
+            total_pixels: 0u64,
+            changed_pixels: 0u64,
+            max_channel_diff: 0u8,
+            mean_abs_diff: 0.0,
+            diff_ratio: 0.0,
+        }
+    }
+
+    let changed_pixels: u64 = 0u64
+    let max_channel_diff: u8 = 0u8
+    let total_abs_diff: u64 = 0u64
+
+    for i in 0u64..min_pixels {
+        let base = i * 4u64
+        let dr = abs_diff_u8(a[base], b[base])
+        let dg = abs_diff_u8(a[base + 1u64], b[base + 1u64])
+        let db = abs_diff_u8(a[base + 2u64], b[base + 2u64])
+        let da = abs_diff_u8(a[base + 3u64], b[base + 3u64])
+        let px_max = std.num.max<u8>(std.num.max<u8>(dr, dg), std.num.max<u8>(db, da))
+        if px_max > max_channel_diff { max_channel_diff = px_max }
+        if px_max > tolerance { changed_pixels = changed_pixels + 1u64 }
+        total_abs_diff = total_abs_diff + dr.to_u64() + dg.to_u64() + db.to_u64() + da.to_u64()
+    }
+
+    // Account for trailing partial bytes or mismatched lengths so differences are never hidden.
+    let shared_full_bytes = min_pixels * 4u64
+    if max_bytes > shared_full_bytes {
+        let tail_start = min_pixels
+        for p in tail_start..total_pixels {
+            let base = p * 4u64
+            let px_max: u8 = 0u8
+            for c in 0u64..4u64 {
+                let idx = base + c
+                let delta: u8 = if idx < a.len() && idx < b.len() {
+                    abs_diff_u8(a[idx], b[idx])
+                } else if idx < max_bytes {
+                    255u8
+                } else {
+                    0u8
+                }
+                if delta > px_max { px_max = delta }
+                total_abs_diff = total_abs_diff + delta.to_u64()
+            }
+            if px_max > max_channel_diff { max_channel_diff = px_max }
+            if px_max > tolerance { changed_pixels = changed_pixels + 1u64 }
+        }
+    }
+
+    let mean_abs_diff = total_abs_diff.to_f32() / (total_pixels * 4u64).to_f32()
+    let diff_ratio = changed_pixels.to_f32() / total_pixels.to_f32()
+    PixelDiff { total_pixels, changed_pixels, max_channel_diff, mean_abs_diff, diff_ratio }
+}
+
+/// Summary snapshot produced after stepping and auditing a `HeadlessRunner`.
+pub struct FrameReport {
+    pub width: f32
+    pub height: f32
+    pub step_count: u64
+    pub audit_ok: bool
+    pub summary: str
+}
+
+/// Convenience wrapper around `ui.Scene<Msg>`, `ui.FakeShell`, and `ui.OutlineText`
+/// for stepping frames, dispatching synthetic inputs, and running layout audits headlessly.
+pub struct HeadlessRunner<Msg> {
+    pub scene: ui.Scene<Msg>
+    pub shell: ui.FakeShell
+    pub text: ui.OutlineText
+    pub width: f32
+    pub height: f32
+    pub step_count: u64
+    pub lint_cfg: ui.LayoutLintConfig
+}
+
+/// Opens a headless runner at `vw x vh` with default capacity `64` and `MotionPref.Instant`.
+pub fn HeadlessRunner.new<Msg>(vw: f32, vh: f32) -> HeadlessRunner<Msg> {
+    HeadlessRunner.with_capacity<Msg>(64u64, vw, vh)
+}
+
+/// Opens a headless runner at `vw x vh` with explicit initial node capacity `cap`.
+pub fn HeadlessRunner.with_capacity<Msg>(cap: u64, vw: f32, vh: f32) -> HeadlessRunner<Msg> {
+    let scene = ui.Scene.open<Msg>(cap, vw, vh)
+    scene.prefer(.Instant)
+    HeadlessRunner<Msg> {
+        scene,
+        shell: ui.FakeShell {},
+        text: ui.OutlineText {},
+        width: vw,
+        height: vh,
+        step_count: 0u64,
+        lint_cfg: ui.LayoutLintConfig {},
+    }
+}
+
+/// Overrides the motion preference used by the underlying scene.
+pub fn HeadlessRunner.prefer<Msg>(mut r: HeadlessRunner<Msg>, pref: ui.MotionPref) {
+    r.scene.prefer(pref)
+}
+
+/// Overrides the `ui.LayoutLintConfig` used when generating reports and audits.
+pub fn HeadlessRunner.set_lint_config<Msg>(mut r: HeadlessRunner<Msg>, cfg: ui.LayoutLintConfig) {
+    r.lint_cfg = cfg
+}
+
+/// Marks the scene dirty so the next `step` rebuilds.
+pub fn HeadlessRunner.invalidate<Msg>(mut r: HeadlessRunner<Msg>) {
+    r.scene.invalidate()
+}
+
+/// Returns the laid-out bounds of control `id` from the last stepped frame.
+pub fn HeadlessRunner.rect_of<Msg>(r: HeadlessRunner<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    r.scene.rect_of(id)
+}
+
+/// Steps one frame using `draw` and increments `step_count`.
+@inline
+pub fn HeadlessRunner.step<A, Msg: std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    app: A,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+) -> ui.engine.FrameKind {
+    let kind = r.scene.step_with(app, mut r.shell, r.text, draw)
+    r.step_count = r.step_count + 1u64
+    kind
+}
+
+/// Dispatches an arbitrary synthetic `ui.Input` event into the scene.
+@inline
+pub fn HeadlessRunner.dispatch_input<A, Msg: std.Clone + std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    mut app: A,
+    ev: ui.Input,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { r, on },
+) {
+    r.scene.input_with(mut app, ev, draw, on)
+}
+
+/// Dispatches a synthetic `ui.Input.Activate` event targeting control `id`.
+@inline
+pub fn HeadlessRunner.dispatch_activate<A, Msg: std.Clone + std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    mut app: A,
+    id: ui.Id,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { r, on },
+) {
+    r.scene.input_with(mut app, .Activate { id }, draw, on)
+}
+
+/// Dispatches a synthetic `ui.Input.Down` event at `(x, y)`.
+@inline
+pub fn HeadlessRunner.dispatch_down<A, Msg: std.Clone + std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    mut app: A,
+    x: f32,
+    y: f32,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { r, on },
+) {
+    r.scene.input_with(mut app, .Down { x, y }, draw, on)
+}
+
+/// Dispatches a synthetic `ui.Input.Up` event at `(x, y)`.
+@inline
+pub fn HeadlessRunner.dispatch_up<A, Msg: std.Clone + std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    mut app: A,
+    x: f32,
+    y: f32,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { r, on },
+) {
+    r.scene.input_with(mut app, .Up { x, y }, draw, on)
+}
+
+/// Dispatches a synthetic pointer click (`Down` followed by `Up`) at `(x, y)`.
+@inline
+pub fn HeadlessRunner.dispatch_click<A, Msg: std.Clone + std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    mut app: A,
+    x: f32,
+    y: f32,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { r, on },
+) {
+    r.scene.input_with(mut app, .Down { x, y }, draw, on)
+    r.scene.input_with(mut app, .Up { x, y }, draw, on)
+}
+
+/// Dispatches a synthetic `ui.Input.Key` event with optional modifiers.
+@inline
+pub fn HeadlessRunner.dispatch_key<A, Msg: std.Clone + std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    mut app: A,
+    key: ui.KeyIn,
+    mods: ui.Mods,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { r, on },
+) {
+    r.scene.input_with(mut app, .Key { key, mods }, draw, on)
+}
+
+/// Runs `ui.lint_layout` (including `ui.audit_frame_panes`) over the current stepped frame.
+pub fn HeadlessRunner.audit<Msg>(r: HeadlessRunner<Msg>) -> Vec<ui.LayoutFinding> {
+    ui.lint_layout(r.scene, r.lint_cfg)
+}
+
+/// Builds a `FrameReport` by running `ui.lint_layout` over the current frame.
+pub fn HeadlessRunner.report<Msg>(r: HeadlessRunner<Msg>) -> FrameReport {
+    let findings = ui.lint_layout(r.scene, r.lint_cfg)
+    let fcount = findings.len()
+    let audit_ok = fcount == 0u64
+    let status = if audit_ok { "ok" } else { "issues" }
+    let summary = fmt_fixed1(r.width)
+    summary.push("x")
+    summary.push(fmt_fixed1(r.height))
+    summary.push(" steps=")
+    std.text.push_u64(mut summary, r.step_count)
+    summary.push(" quads=")
+    std.text.push_u64(mut summary, r.shell.quads)
+    summary.push(" runs=")
+    std.text.push_u64(mut summary, r.shell.runs)
+    summary.push(" findings=")
+    std.text.push_u64(mut summary, fcount)
+    summary.push(" (")
+    summary.push(status)
+    summary.push(")")
+    FrameReport {
+        width: r.width,
+        height: r.height,
+        step_count: r.step_count,
+        audit_ok,
+        summary,
+    }
+}
+
+/// Steps one frame and immediately returns its `FrameReport`.
+@inline
+pub fn HeadlessRunner.step_and_report<A, Msg: std.Storable>(
+    mut r: HeadlessRunner<Msg>,
+    app: A,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+) -> FrameReport {
+    let _ = r.step(app, draw)
+    r.report()
+}
+
+/// Releases the underlying scene resources.
+pub fn HeadlessRunner.close<Msg>(mut r: HeadlessRunner<Msg>) {
+    r.scene.close()
+}

@@ -1,0 +1,270 @@
+namespace bloodstained_studio
+
+/// Tracks progressive word-by-word reveal state for streaming Markdown content.
+@derive(Copy, Show)
+pub struct StreamRevealState {
+    pub revealed_words: u64,
+    pub accum_ms: f32,
+    pub words_per_sec: f32,
+    pub done: bool,
+}
+
+/// Creates a new `StreamRevealState` starting at 0 revealed words.
+pub fn StreamRevealState.new(words_per_sec: f32) -> StreamRevealState {
+    let rate = if std.f32.is_finite(words_per_sec) && words_per_sec > 0.0 {
+        words_per_sec
+    } else {
+        0.0
+    }
+    StreamRevealState {
+        revealed_words: 0u64,
+        accum_ms: 0.0,
+        words_per_sec: rate,
+        done: false,
+    }
+}
+
+/// Advances the reveal state by `dt_ms` milliseconds against `total_words`.
+pub fn StreamRevealState.advance(mut s: StreamRevealState, dt_ms: f32, total_words: u64) {
+    if s.done {
+        s.revealed_words = total_words
+        s.accum_ms = 0.0
+        return
+    }
+    if total_words == 0u64 || s.revealed_words >= total_words {
+        s.revealed_words = total_words
+        s.accum_ms = 0.0
+        s.done = true
+        return
+    }
+    if !std.f32.is_finite(dt_ms) || dt_ms <= 0.0 {
+        return
+    }
+    if !std.f32.is_finite(s.words_per_sec) || s.words_per_sec <= 0.0 {
+        return
+    }
+    let ms_per_word: f32 = 1000.0 / s.words_per_sec
+    if !std.f32.is_finite(ms_per_word) || ms_per_word <= 0.0 {
+        return
+    }
+    s.accum_ms = s.accum_ms + dt_ms
+    let rem: u64 = total_words - s.revealed_words
+    let needed_all: f32 = rem.to_f32() * ms_per_word
+    if std.f32.is_finite(needed_all) && s.accum_ms >= needed_all {
+        s.revealed_words = total_words
+        s.accum_ms = 0.0
+        s.done = true
+        return
+    }
+    let add_f: f32 = std.f32.floor(s.accum_ms / ms_per_word)
+    if !std.f32.is_finite(add_f) || add_f < 1.0 {
+        return
+    }
+    let add: u64 = add_f.to_u64()
+    if add >= rem {
+        s.revealed_words = total_words
+        s.accum_ms = 0.0
+        s.done = true
+    } else {
+        s.revealed_words = s.revealed_words + add
+        s.accum_ms = std.f32.max(0.0, s.accum_ms - add.to_f32() * ms_per_word)
+    }
+}
+
+/// Resets the reveal cursor back to the beginning of the stream.
+pub fn StreamRevealState.reset(mut s: StreamRevealState) {
+    s.revealed_words = 0u64
+    s.accum_ms = 0.0
+    s.done = false
+}
+
+/// Immediately completes the stream, revealing all `total_words`.
+pub fn StreamRevealState.finish(mut s: StreamRevealState, total_words: u64) {
+    s.revealed_words = total_words
+    s.accum_ms = 0.0
+    s.done = true
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+/// Counts whitespace-delimited words in `source` without splitting UTF-8 code points.
+pub fn count_words(source: str) -> u64 {
+    let bs: [u8] = source
+    let words: u64 = 0u64
+    let in_word: bool = false
+    for i in 0u64..bs.len {
+        let ws = is_ascii_ws(bs[i])
+        if ws {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            words = words + 1u64
+        }
+    }
+    words
+}
+
+priv fn detect_fence_run(line: [u8], expect_char: u8) -> (u8, u64, bool) {
+    let i: u64 = 0u64
+    let n = line.len
+    // CommonMark allows up to 3 leading spaces before a fenced code marker.
+    let spaces: u64 = 0u64
+    while i < n && line[i] == ' ' && spaces < 4u64 {
+        i = i + 1u64
+        spaces = spaces + 1u64
+    }
+    if spaces >= 4u64 || i >= n {
+        return (0u8, 0u64, false)
+    }
+    let ch = line[i]
+    if ch != '`' && ch != '~' {
+        return (0u8, 0u64, false)
+    }
+    if expect_char != 0u8 && ch != expect_char {
+        return (0u8, 0u64, false)
+    }
+    let run: u64 = 0u64
+    while i < n && line[i] == ch {
+        run = run + 1u64
+        i = i + 1u64
+    }
+    if run < 3u64 {
+        return (0u8, 0u64, false)
+    }
+    // Check whether trailing characters are only ASCII whitespace (valid closing fence).
+    let only_ws: bool = true
+    for j in i..n {
+        if line[j] != ' ' && line[j] != '\t' && line[j] != '\r' {
+            only_ws = false
+            break
+        }
+    }
+    // Opening backtick fences may not contain backticks in their info string.
+    if expect_char == 0u8 && ch == '`' {
+        for j in i..n {
+            if line[j] == '`' {
+                return (0u8, 0u64, false)
+            }
+        }
+    }
+    (ch, run, only_ws)
+}
+
+priv fn close_open_code_fence(mut text: str) {
+    let bs: [u8] = text
+    let in_fence: bool = false
+    let fence_char: u8 = 0u8
+    let fence_len: u64 = 0u64
+    let line_start: u64 = 0u64
+
+    for i in 0u64..=bs.len {
+        let at_end = i == bs.len
+        let is_nl = !at_end && bs[i] == '\n'
+        if at_end || is_nl {
+            let line = bs[line_start..i]
+            if !in_fence {
+                let (ch, run, _only_ws) = detect_fence_run(line, 0u8)
+                if run >= 3u64 {
+                    in_fence = true
+                    fence_char = ch
+                    fence_len = run
+                }
+            } else {
+                let (ch, run, only_ws) = detect_fence_run(line, fence_char)
+                if ch == fence_char && run >= fence_len && only_ws {
+                    in_fence = false
+                    fence_char = 0u8
+                    fence_len = 0u64
+                }
+            }
+            line_start = i + 1u64
+        }
+    }
+
+    if in_fence {
+        if !text.is_empty() && bs[bs.len - 1u64] != '\n' {
+            std.text.push(mut text, "\n")
+        }
+        let marker = if fence_char == '~' { "~" } else { "`" }
+        let n = if fence_len < 3u64 { 3u64 } else { fence_len }
+        for _ in 0u64..n {
+            std.text.push(mut text, marker)
+        }
+    }
+}
+
+/// Returns the prefix of `source` containing the first `count` whitespace-delimited words.
+/// Always preserves UTF-8 character boundaries and appends a matching closing fence when
+/// slicing leaves a fenced code block (backticks or tildes) open mid-stream.
+pub fn slice_first_words(source: str, count: u64) -> str {
+    if count == 0u64 || source.is_empty() {
+        return ""
+    }
+    let bs: [u8] = source
+    let words: u64 = 0u64
+    let in_word: bool = false
+    let cut: u64 = bs.len
+
+    for i in 0u64..bs.len {
+        let ws = is_ascii_ws(bs[i])
+        if ws {
+            if in_word && words == count {
+                cut = i
+                break
+            }
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            words = words + 1u64
+        }
+    }
+
+    let safe_cut: u64 = source.floor_char_boundary(cut)
+    let out: str = ""
+    std.text.push(mut out, source[0u64..safe_cut])
+    close_open_code_fence(mut out)
+    out
+}
+
+/// Renders a streaming Markdown document up to `state.revealed_words` via `draw_markdown`,
+/// displaying a subtle accent streaming cursor pill while `!state.done`.
+pub fn draw_streaming_markdown<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    source: str,
+    state: StreamRevealState,
+    pal: bloodstained_themes.Palette,
+) {
+    let revealed = if state.done {
+        source.clone()
+    } else {
+        slice_first_words(source, state.revealed_words)
+    }
+
+    let caret_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        radius: 3.0,
+        ..ui.Style.plain()
+    })
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        if !revealed.is_empty() {
+            draw_markdown(mut v, "md", revealed, pal)
+        }
+        if !state.done {
+            v.row("cursor_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.rect("caret", ui.Box.fixed(6.0, 14.0).with_style(caret_st))
+                bloodstained_kit.draw_pill(
+                    mut v,
+                    "streaming_pill",
+                    "Streaming",
+                    pal.accent_tint,
+                    pal.accent,
+                    bloodstained_themes.with_alpha(pal.accent, 0.35),
+                )
+            })
+        }
+    })
+}

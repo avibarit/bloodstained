@@ -1,0 +1,150 @@
+namespace bloodstained_studio
+
+@derive(Copy, Eq, Show)
+enum StudioAdvMsg {
+    Noop
+}
+
+struct StudioAdvState {
+    pub dummy: u32,
+}
+
+priv fn draw_node_graph_fixture(app: StudioAdvState, mut v: ui.View<StudioAdvMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let nodes: Vec<GraphNode> = Vec.new<GraphNode>()
+    nodes.push(GraphNode.new(1u64, "Source", 28.0, 44.0, 132.0, 56.0, pal.blue, false))
+    nodes.push(GraphNode.new(2u64, "Transform", 210.0, 108.0, 144.0, 60.0, pal.accent, true))
+    nodes.push(GraphNode.new(3u64, "Sink", 408.0, 56.0, 124.0, 56.0, pal.amber, false))
+    let edges: Vec<GraphEdge> = Vec.new<GraphEdge>()
+    edges.push(GraphEdge.new(1u64, 2u64, pal.blue))
+    edges.push(GraphEdge.new(2u64, 3u64, pal.accent))
+    // Loopback edge and dangling edge (dangling must be ignored safely).
+    edges.push(GraphEdge.new(3u64, 1u64, pal.crimson))
+    edges.push(GraphEdge.new(2u64, 999u64, pal.ink_muted))
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_node_graph(mut v, "graph", ui.Size { w: 560.0, h: 240.0 }, nodes.view_of(), edges.view_of(), pal)
+    })
+}
+
+priv fn draw_empty_graph_fixture(app: StudioAdvState, mut v: ui.View<StudioAdvMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let nodes: Vec<GraphNode> = Vec.new<GraphNode>()
+    let edges: Vec<GraphEdge> = Vec.new<GraphEdge>()
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_node_graph(mut v, "empty_graph", ui.Size { w: 400.0, h: 220.0 }, nodes.view_of(), edges.view_of(), pal)
+    })
+}
+
+priv fn draw_timeline_fixture(app: StudioAdvState, mut v: ui.View<StudioAdvMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let video_clips: Vec<TimelineClip> = Vec.new<TimelineClip>()
+    video_clips.push(TimelineClip.new(1u64, "Intro", 0.0, 2.5, pal.blue, false))
+    video_clips.push(TimelineClip.new(2u64, "Main Cut", 3.0, 5.5, pal.accent, true))
+    let audio_clips: Vec<TimelineClip> = Vec.new<TimelineClip>()
+    audio_clips.push(TimelineClip.new(3u64, "Bed", 0.5, 9.0, pal.amber, false))
+    let fx_clips: Vec<TimelineClip> = Vec.new<TimelineClip>()
+    fx_clips.push(TimelineClip.new(4u64, "Fade", 8.0, 4.0, pal.crimson, false))
+
+    let tracks: Vec<TimelineTrack> = Vec.new<TimelineTrack>()
+    tracks.push(TimelineTrack.new("Video", move video_clips))
+    tracks.push(TimelineTrack.new("Audio", move audio_clips))
+    tracks.push(TimelineTrack.new("FX", move fx_clips))
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_timeline(mut v, "tl", tracks.view_of(), 10.0, 4.2, pal)
+    })
+}
+
+priv fn draw_timeline_clamped_fixture(app: StudioAdvState, mut v: ui.View<StudioAdvMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let clips: Vec<TimelineClip> = Vec.new<TimelineClip>()
+    clips.push(TimelineClip.new(1u64, "Clip A", 1.0, 3.0, pal.blue, false))
+    let tracks: Vec<TimelineTrack> = Vec.new<TimelineTrack>()
+    tracks.push(TimelineTrack.new("Track 1", move clips))
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_timeline(mut v, "tl_clamp", tracks.view_of(), 6.0, 99.0, pal)
+    })
+}
+
+priv fn draw_empty_timeline_fixture(app: StudioAdvState, mut v: ui.View<StudioAdvMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    let tracks: Vec<TimelineTrack> = Vec.new<TimelineTrack>()
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_timeline(mut v, "tl_empty", tracks.view_of(), 8.0, -3.5, pal)
+    })
+}
+
+test "node graph resolves node ports and renders nodes, edges, selection halo, and empty graph headlessly" {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let nodes: Vec<GraphNode> = Vec.new<GraphNode>()
+    nodes.push(GraphNode.new(10u64, "A", 10.0, 20.0, 100.0, 50.0, pal.blue, false))
+    nodes.push(GraphNode.new(20u64, "B", 180.0, 60.0, 120.0, 60.0, pal.accent, true))
+
+    assert find_graph_node_index(nodes.view_of(), 10u64) is .Some(0u64)
+    assert find_graph_node_index(nodes.view_of(), 20u64) is .Some(1u64)
+    assert find_graph_node_index(nodes.view_of(), 99u64) is .None
+
+    let (out_a, in_a) = graph_node_ports(nodes[0u64])
+    assert out_a.x == 110.0
+    assert out_a.y == 45.0
+    assert in_a.x == 10.0
+    assert in_a.y == 45.0
+
+    let scene = ui.Scene.new<StudioAdvMsg>(720.0, 420.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(StudioAdvState { dummy: 0u32 }, mut shell, text, draw_node_graph_fixture)
+    assert shell.presented == 1u64
+    assert shell.strokes > 20u64
+    assert shell.runs >= 6u64
+
+    let scene_empty = ui.Scene.new<StudioAdvMsg>(520.0, 340.0)
+    let shell_empty = ui.FakeShell {}
+    let text_empty = ui.OutlineText {}
+    let _ = scene_empty.step_with(StudioAdvState { dummy: 0u32 }, mut shell_empty, text_empty, draw_empty_graph_fixture)
+    assert shell_empty.presented == 1u64
+    assert shell_empty.strokes > 10u64
+    assert shell_empty.runs >= 3u64
+}
+
+test "timeline clamps playhead, selects tick intervals, and renders tracks, clips, and empty state headlessly" {
+    assert clamp_playhead_s(-2.0, 10.0) == 0.0
+    assert clamp_playhead_s(14.0, 10.0) == 10.0
+    assert clamp_playhead_s(4.5, 10.0) == 4.5
+    assert clamp_playhead_s(3.0, 0.0) == 0.0
+    assert clamp_playhead_s(std.f32.NAN, 10.0) == 0.0
+
+    assert timeline_tick_step(2.0) == 0.5
+    assert timeline_tick_step(10.0) == 2.0
+    assert timeline_tick_step(30.0) == 5.0
+    assert timeline_tick_step(60.0) == 10.0
+
+    let scene = ui.Scene.new<StudioAdvMsg>(760.0, 360.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(StudioAdvState { dummy: 0u32 }, mut shell, text, draw_timeline_fixture)
+    assert shell.presented == 1u64
+    assert shell.strokes > 20u64
+    assert shell.runs >= 10u64
+
+    let scene_clamp = ui.Scene.new<StudioAdvMsg>(760.0, 280.0)
+    let shell_clamp = ui.FakeShell {}
+    let text_clamp = ui.OutlineText {}
+    let _ = scene_clamp.step_with(StudioAdvState { dummy: 0u32 }, mut shell_clamp, text_clamp, draw_timeline_clamped_fixture)
+    assert shell_clamp.presented == 1u64
+    assert shell_clamp.strokes > 10u64
+    assert shell_clamp.runs >= 6u64
+
+    let scene_empty = ui.Scene.new<StudioAdvMsg>(760.0, 260.0)
+    let shell_empty = ui.FakeShell {}
+    let text_empty = ui.OutlineText {}
+    let _ = scene_empty.step_with(StudioAdvState { dummy: 0u32 }, mut shell_empty, text_empty, draw_empty_timeline_fixture)
+    assert shell_empty.presented == 1u64
+    assert shell_empty.strokes > 5u64
+    assert shell_empty.runs >= 5u64
+}

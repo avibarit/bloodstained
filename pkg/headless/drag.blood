@@ -1,0 +1,242 @@
+namespace bloodstained_headless
+
+/// Lifecycle phase for thresholded pointer drag interactions.
+@derive(Copy, Eq)
+pub enum DragPhase {
+    Idle,
+    Pending,
+    Active,
+}
+
+/// Thresholded drag-and-drop state machine suitable for sortable lists,
+/// board pieces (e.g. chess), and draggable cards.
+@derive(Copy, Eq)
+pub struct DragState {
+    pub phase: DragPhase,
+    pub payload_id: Option<u64>,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub current_x: f32,
+    pub current_y: f32,
+    pub threshold: f32,
+}
+
+pub fn DragState.new(threshold: f32) -> DragState {
+    DragState {
+        phase: .Idle,
+        payload_id: .None,
+        start_x: 0.0,
+        start_y: 0.0,
+        current_x: 0.0,
+        current_y: 0.0,
+        threshold: std.f32.max(0.0, threshold),
+    }
+}
+
+pub fn DragState.default() -> DragState {
+    DragState.new(4.0)
+}
+
+pub fn DragState.is_idle(d: DragState) -> bool {
+    d.phase is .Idle
+}
+
+pub fn DragState.is_pending(d: DragState) -> bool {
+    d.phase is .Pending
+}
+
+pub fn DragState.is_active(d: DragState) -> bool {
+    d.phase is .Active
+}
+
+pub fn DragState.begin(mut d: DragState, payload_id: u64, x: f32, y: f32) {
+    d.phase = .Pending
+    d.payload_id = .Some(payload_id)
+    d.start_x = x
+    d.start_y = y
+    d.current_x = x
+    d.current_y = y
+}
+
+/// Updates the pointer position. Transitions from `Pending` to `Active` once
+/// movement distance reaches or exceeds `threshold`.
+pub fn DragState.update(mut d: DragState, x: f32, y: f32) -> DragPhase {
+    if d.phase is .Idle {
+        return .Idle
+    }
+    d.current_x = x
+    d.current_y = y
+    if d.phase is .Pending {
+        let dx = x - d.start_x
+        let dy = y - d.start_y
+        if dx * dx + dy * dy >= d.threshold * d.threshold {
+            d.phase = .Active
+        }
+    }
+    d.phase
+}
+
+pub fn DragState.dx(d: DragState) -> f32 {
+    d.current_x - d.start_x
+}
+
+pub fn DragState.dy(d: DragState) -> f32 {
+    d.current_y - d.start_y
+}
+
+pub fn DragState.delta(d: DragState) -> (f32, f32) {
+    (d.current_x - d.start_x, d.current_y - d.start_y)
+}
+
+pub fn DragState.distance(d: DragState) -> f32 {
+    std.f32.hypot(d.dx(), d.dy())
+}
+
+/// Ends the current drag. Returns `Some(payload_id)` only if the drag was `Active`
+/// (i.e. moved past `threshold`); resets state to `Idle`.
+pub fn DragState.end(mut d: DragState) -> Option<u64> {
+    let out = if d.phase is .Active { d.payload_id } else { .None }
+    d.phase = .Idle
+    d.payload_id = .None
+    d.start_x = 0.0
+    d.start_y = 0.0
+    d.current_x = 0.0
+    d.current_y = 0.0
+    out
+}
+
+/// Cancels any pending or active drag and resets state to `Idle`.
+pub fn DragState.cancel(mut d: DragState) {
+    d.phase = .Idle
+    d.payload_id = .None
+    d.start_x = 0.0
+    d.start_y = 0.0
+    d.current_x = 0.0
+    d.current_y = 0.0
+}
+
+/// Computed pixel sizes for both panes of a split view.
+@derive(Copy, Eq)
+pub struct SplitSizes {
+    pub a: f32,
+    pub b: f32,
+}
+
+/// Resizable split-pane state clamping both panes to minimum pixel widths/heights.
+@derive(Copy, Eq)
+pub struct SplitDrag {
+    pub ratio: f32,
+    pub min_a: f32,
+    pub min_b: f32,
+    pub dragging: bool,
+}
+
+pub fn SplitDrag.new(ratio: f32, min_a: f32, min_b: f32) -> SplitDrag {
+    SplitDrag {
+        ratio: std.f32.clamp(ratio, 0.0, 1.0),
+        min_a: std.f32.max(0.0, min_a),
+        min_b: std.f32.max(0.0, min_b),
+        dragging: false,
+    }
+}
+
+pub fn SplitDrag.begin(mut sp: SplitDrag) {
+    sp.dragging = true
+}
+
+pub fn SplitDrag.end(mut sp: SplitDrag) {
+    sp.dragging = false
+}
+
+priv fn clamp_split_a(raw_a: f32, min_a: f32, min_b: f32, total_px: f32) -> f32 {
+    if total_px <= 0.0 {
+        return 0.0
+    }
+    let lo = min_a
+    let hi = total_px - min_b
+    if hi < lo {
+        let sum = min_a + min_b
+        if sum > 0.0 {
+            total_px * (min_a / sum)
+        } else {
+            total_px * 0.5
+        }
+    } else {
+        std.f32.clamp(raw_a, lo, hi)
+    }
+}
+
+/// Updates `ratio` while dragging, clamping to `[min_a, total_px - min_b]`.
+pub fn SplitDrag.update(mut sp: SplitDrag, pos: f32, total_px: f32) -> f32 {
+    if !sp.dragging || total_px <= 0.0 {
+        return sp.ratio
+    }
+    let clamped_a = clamp_split_a(pos, sp.min_a, sp.min_b, total_px)
+    sp.ratio = std.f32.clamp(clamped_a / total_px, 0.0, 1.0)
+    sp.ratio
+}
+
+/// Computes pane sizes for `total_px` while respecting `min_a` and `min_b`.
+pub fn SplitDrag.sizes(sp: SplitDrag, total_px: f32) -> SplitSizes {
+    if total_px <= 0.0 {
+        return SplitSizes { a: 0.0, b: 0.0 }
+    }
+    let a = clamp_split_a(sp.ratio * total_px, sp.min_a, sp.min_b, total_px)
+    let b = std.f32.max(0.0, total_px - a)
+    SplitSizes { a, b }
+}
+
+/// Camera zoom/pan state supporting zoom-to-anchor-point math.
+@derive(Copy, Eq)
+pub struct ZoomPanState {
+    pub scale: f32,
+    pub min_scale: f32,
+    pub max_scale: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+}
+
+pub fn ZoomPanState.new(min_scale: f32, max_scale: f32) -> ZoomPanState {
+    let lo = std.f32.max(0.0001, min_scale)
+    let hi = std.f32.max(lo, max_scale)
+    ZoomPanState {
+        scale: std.f32.clamp(1.0, lo, hi),
+        min_scale: lo,
+        max_scale: hi,
+        pan_x: 0.0,
+        pan_y: 0.0,
+    }
+}
+
+/// Multiplies `scale` by `factor` (clamped to `[min_scale, max_scale]`) while
+/// keeping the world point under screen coordinate `(anchor_x, anchor_y)` stationary.
+pub fn ZoomPanState.zoom_at(mut zp: ZoomPanState, factor: f32, anchor_x: f32, anchor_y: f32) {
+    if factor <= 0.0 || !std.f32.is_finite(factor) {
+        return
+    }
+    let old_scale = zp.scale
+    let new_scale = std.f32.clamp(old_scale * factor, zp.min_scale, zp.max_scale)
+    let ratio = new_scale / old_scale
+    zp.pan_x = anchor_x - (anchor_x - zp.pan_x) * ratio
+    zp.pan_y = anchor_y - (anchor_y - zp.pan_y) * ratio
+    zp.scale = new_scale
+}
+
+pub fn ZoomPanState.pan_by(mut zp: ZoomPanState, dx: f32, dy: f32) {
+    zp.pan_x = zp.pan_x + dx
+    zp.pan_y = zp.pan_y + dy
+}
+
+pub fn ZoomPanState.reset(mut zp: ZoomPanState) {
+    zp.scale = std.f32.clamp(1.0, zp.min_scale, zp.max_scale)
+    zp.pan_x = 0.0
+    zp.pan_y = 0.0
+}
+
+pub fn ZoomPanState.screen_to_world(zp: ZoomPanState, sx: f32, sy: f32) -> (f32, f32) {
+    ((sx - zp.pan_x) / zp.scale, (sy - zp.pan_y) / zp.scale)
+}
+
+pub fn ZoomPanState.world_to_screen(zp: ZoomPanState, wx: f32, wy: f32) -> (f32, f32) {
+    (wx * zp.scale + zp.pan_x, wy * zp.scale + zp.pan_y)
+}

@@ -1,0 +1,284 @@
+namespace bloodstained_studio
+
+/// Formats a `math.tex.Error` into a readable message for error callouts.
+pub fn math_error_message(e: math.tex.Error) -> str {
+    match e {
+        .Parse { error } => {
+            let reason = match error.kind {
+                .InputTooLarge => "Input exceeds maximum length",
+                .TooManyTokens => "Too many tokens",
+                .TooManyNodes => "Expression exceeds maximum AST nodes",
+                .DepthExceeded => "Nesting depth exceeded",
+                .TooManyMatrixCells => "Too many matrix cells",
+                .InvalidUtf8 => "Invalid UTF-8 sequence",
+                .UnexpectedEof => "Unexpected end of expression",
+                .UnexpectedToken => "Unexpected token",
+                .UnclosedGroup => "Unclosed '{' group",
+                .UnmatchedRight => "Unmatched '\\right' delimiter",
+                .UnclosedLeft => "Unclosed '\\left' delimiter",
+                .InvalidDelimiter => "Invalid delimiter",
+                .DoubleScript => "Double superscript or subscript",
+                .MissingArgument => "Missing required argument",
+                .UnknownCommand => "Unknown LaTeX command",
+                .UnknownEnvironment => "Unknown environment",
+                .MismatchedEnvironment => "Mismatched '\\begin'/'\\end' environment",
+                .UnclosedEnvironment => "Unclosed environment",
+                .UnexpectedAlignment => "Unexpected '&' alignment tab",
+            }
+            "${reason} (byte ${error.offset})"
+        },
+        .Layout { error } => {
+            match error.kind {
+                .InvalidFontSize => "Invalid font size for math layout",
+                .InvalidDocument => "Invalid math document structure",
+                .LimitExceeded => "Math layout exceeded safety limits",
+                .NonFinite => "Non-finite metric produced during layout",
+            }
+        },
+    }
+}
+
+/// Parses and lays out `tex_source` using Blood's `math.tex` engine.
+pub fn typeset_math(
+    tex_source: str,
+    mode: math.tex.DisplayMode,
+    font_size: f32,
+) -> math.tex.MathBox fails { math.tex.Error } {
+    let opts = match mode {
+        .Inline => math.tex.LayoutOptions.inline(font_size),
+        .Display => math.tex.LayoutOptions.display(font_size),
+    }
+    math.tex.typeset(tex_source, opts)?
+}
+
+/// Computes the bounding `ui.Size` required to render `mbox` with symmetric padding.
+pub fn math_box_size(mbox: math.tex.MathBox, pad_x: f32, pad_y: f32) -> ui.Size {
+    let w = std.f32.max(18.0, mbox.width + pad_x * 2.0)
+    let h = std.f32.max(20.0, mbox.height + mbox.depth + pad_y * 2.0)
+    ui.Size { w, h }
+}
+
+priv fn paint_math_rules(
+    items: [math.tex.PlacedItem],
+    pad_x: f32,
+    baseline_y: f32,
+    ink: ui.Color,
+    mut c: ui.canvas.Ctx,
+) {
+    for i in 0u64..items.len {
+        match items[i] {
+            .Rule { x, y, width, height } => {
+                if !std.f32.is_finite(x) || !std.f32.is_finite(y) || !std.f32.is_finite(width) || !std.f32.is_finite(height) {
+                    continue
+                }
+                let rw = std.f32.max(0.0, width)
+                let rh = std.f32.max(0.0, height)
+                if rw <= 0.0 && rh <= 0.0 {
+                    continue
+                }
+                let lx = pad_x + x
+                let ty = baseline_y - (y + rh)
+                // Draw thin horizontal/vertical bars (fraction bars, radical overbars, delimiters)
+                // as crisp SDF lines; draw thicker rectangles as filled triangle pairs.
+                if rh <= 3.0 && rw >= rh {
+                    let sw = std.f32.max(0.9, rh)
+                    let cy = ty + rh * 0.5
+                    let st = ui.canvas.StrokeStyle { width: sw, ink, caps: 0u32 }
+                    c.line(ui.canvas.Pt.new(lx, cy), ui.canvas.Pt.new(lx + rw, cy), st)
+                } else if rw <= 3.0 && rh > rw {
+                    let sw = std.f32.max(0.9, rw)
+                    let cx = lx + rw * 0.5
+                    let st = ui.canvas.StrokeStyle { width: sw, ink, caps: 0u32 }
+                    c.line(ui.canvas.Pt.new(cx, ty), ui.canvas.Pt.new(cx, ty + rh), st)
+                } else {
+                    let p0 = ui.canvas.Pt.new(lx, ty)
+                    let p1 = ui.canvas.Pt.new(lx + rw, ty)
+                    let p2 = ui.canvas.Pt.new(lx + rw, ty + rh)
+                    let p3 = ui.canvas.Pt.new(lx, ty + rh)
+                    c.tri_solid(p0, p1, p2, ink, 0u32)
+                    c.tri_solid(p0, p2, p3, ink, 0u32)
+                }
+            },
+            .Glyph { .. } => {},
+            .Text { .. } => {},
+        }
+    }
+}
+
+priv fn math_glyph_text(mbox: math.tex.MathBox, item: math.tex.PlacedItem) -> Option<str> {
+    match item {
+        .Glyph { codepoint, .. } => {
+            if codepoint == 0u32 || codepoint > 0x10_ffffu32 || (codepoint >= 0xd800u32 && codepoint <= 0xdfffu32) {
+                return .None
+            }
+            .Some(std.text.from_scalar(codepoint))
+        },
+        .Text { byte_off, byte_len, .. } => {
+            math.tex.MathBox.text_at(mbox, byte_off, byte_len)
+        },
+        .Rule { .. } => .None,
+    }
+}
+
+priv fn math_item_font_size(item: math.tex.PlacedItem) -> f32 {
+    match item {
+        .Glyph { size, .. } => std.f32.max(6.0, size),
+        .Text { size, .. } => std.f32.max(6.0, size),
+        .Rule { .. } => 12.0,
+    }
+}
+
+priv fn intern_math_style<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    mut cache_keys: Vec<u32>,
+    mut cache_ids: Vec<ui.StyleId>,
+    size_pt: f32,
+    ink: ui.Color,
+) -> ui.StyleId {
+    // Quantize font size to 0.5pt steps to keep interned style count minimal.
+    let q_size: u32 = std.f32.max(12.0, size_pt * 2.0 + 0.5).to_u32()
+    for i in 0u64..cache_keys.len() {
+        if cache_keys[i] == q_size {
+            return cache_ids[i]
+        }
+    }
+    let resolved_pt: f32 = q_size.to_f32() * 0.5
+    let st = v.style(ui.Style {
+        color: .Some(ink),
+        font: ui.Font {
+            face: ui.FACE_REGULAR,
+            size_pt: resolved_pt,
+            align: .Left,
+            explicit_face: true,
+        },
+        text_trim: .None,
+        skip_text_measure: true,
+        ..ui.Style.plain()
+    })
+    cache_keys.push(q_size)
+    cache_ids.push(st)
+    st
+}
+
+priv fn draw_math_box<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    mbox: math.tex.MathBox,
+    pad_x: f32,
+    pad_y: f32,
+    pal: bloodstained_themes.Palette,
+) {
+    let sz = math_box_size(mbox, pad_x, pad_y)
+    let baseline_y = pad_y + mbox.height
+    let ink = pal.ink
+
+    let cache_keys: Vec<u32> = Vec.new<u32>()
+    let cache_ids: Vec<ui.StyleId> = Vec.new<ui.StyleId>()
+
+    v.stack(key, ui.Box.fixed(sz.w, sz.h), |mut v| {
+        // Layer 1: fraction bars, radical overbars, and geometric rules.
+        v.canvas_static("rules", sz, |mut c| {
+            paint_math_rules(mbox.items.view_of(), pad_x, baseline_y, ink, mut c)
+        })
+
+        // Layer 2: positioned Unicode glyphs and \text{...} runs.
+        for i in 0u64..mbox.items.len() {
+            let item = mbox.items[i]
+            let txt = match math_glyph_text(mbox, item) {
+                .Some(s) => s,
+                .None => continue,
+            }
+            if txt.is_empty() {
+                continue
+            }
+            let (ix, iy) = match item {
+                .Glyph { x, y, .. } => (x, y),
+                .Text { x, y, .. } => (x, y),
+                .Rule { .. } => continue,
+            }
+            let fsz = math_item_font_size(item)
+            if !std.f32.is_finite(ix) || !std.f32.is_finite(iy) {
+                continue
+            }
+            let lx = std.f32.max(0.0, pad_x + ix)
+            // Convert baseline-relative y-up coordinate to top-left y-down label origin.
+            let ty = std.f32.max(0.0, baseline_y - iy - fsz * 0.80)
+            let gst = intern_math_style(mut v, mut cache_keys, mut cache_ids, fsz, ink)
+            let gw = std.f32.max(fsz * 1.4, sz.w - lx)
+            let gh = std.f32.max(fsz * 1.35, 10.0)
+            v.col_ix(i, ui.Box {
+                w: .Fixed { pt: sz.w },
+                h: .Fixed { pt: sz.h },
+                pad: ui.Insets { left: lx, top: ty, right: 0.0, bottom: 0.0, specified: true },
+            }, |mut v| {
+                v.text_box("g", txt, .Fixed { pt: gw }, .Fixed { pt: gh }, gst)
+            })
+        }
+    })
+}
+
+/// Renders an inline LaTeX math expression using Blood's `math.tex` parser and layout engine.
+/// On parse or layout failure, renders a compact crimson error callout.
+pub fn draw_math_inline<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    tex_source: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let mbox = try {
+        typeset_math(tex_source, .Inline, 14.0)?
+    } catch {
+        e => {
+            bloodstained_kit.draw_callout(mut v, key, .Crimson, "Math error", math_error_message(e), pal)
+            return
+        }
+    }
+
+    let inline_st = v.style(ui.Style {
+        bg: .Some(bloodstained_themes.with_alpha(pal.elevated, 0.55)),
+        radius: 4.0,
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: inline_st }, |mut v| {
+        draw_math_box(mut v, "eq", mbox, 4.0, 3.0, pal)
+    })
+}
+
+/// Renders a centered display-mode LaTeX math equation card using Blood's `math.tex` engine.
+/// On parse or layout failure, renders a framed crimson error callout with diagnostics.
+pub fn draw_math_display<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    tex_source: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.xy(16.0, 12.0),
+        ..ui.Style.plain()
+    })
+
+    let mbox = try {
+        typeset_math(tex_source, .Display, 18.0)?
+    } catch {
+        e => {
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }, |mut v| {
+                bloodstained_kit.draw_callout(mut v, "err", .Crimson, "LaTeX math error", math_error_message(e), pal)
+            })
+            return
+        }
+    }
+
+    v.row(key, ui.Box {
+        w: .Fill,
+        h: .Hug,
+        align: .Center,
+        justify: .Center,
+        style: card_st,
+    }, |mut v| {
+        draw_math_box(mut v, "eq", mbox, 10.0, 8.0, pal)
+    })
+}

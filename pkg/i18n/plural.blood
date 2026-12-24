@@ -1,0 +1,180 @@
+namespace bloodstained_i18n
+
+/// CLDR plural categories.
+@derive(Copy, Eq, Show)
+pub enum PluralCategory {
+    Zero,
+    One,
+    Two,
+    Few,
+    Many,
+    Other,
+}
+
+/// Returns the lowercase CLDR category key (`"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`).
+pub fn plural_category_key(cat: PluralCategory) -> str {
+    match cat {
+        .Zero => "zero",
+        .One => "one",
+        .Two => "two",
+        .Few => "few",
+        .Many => "many",
+        .Other => "other",
+    }
+}
+
+priv fn base_lang_code(lang: str) -> str {
+    let trimmed = lang.trim()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '-' || b == '_' {
+            break
+        }
+        out.push_byte(std.text.ascii_lower(b))
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed => std.text.ascii_lower_str(trimmed) }
+}
+
+priv fn abs_i64_u64(n: i64) -> u64 {
+    if n >= 0 {
+        n.to_u64()
+    } else {
+        (-(n + 1)).to_u64() + 1u64
+    }
+}
+
+/// Computes the CLDR cardinal plural category for integer `n` in `lang`.
+/// Accepts either a bare language code (`"ru"`) or a full BCP-47 tag (`"ru-RU"`).
+pub fn cardinal_plural(lang: str, n: i64) -> PluralCategory {
+    let code = base_lang_code(lang)
+    let abs_n = abs_i64_u64(n)
+    let mod10 = abs_n % 10u64
+    let mod100 = abs_n % 100u64
+
+    // East Asian languages have no grammatical number inflection.
+    if code == "ja" || code == "zh" || code == "ko" || code == "vi" || code == "th" {
+        return .Other
+    }
+
+    // French and Portuguese treat 0 and 1 as singular.
+    if code == "fr" || code == "pt" {
+        if abs_n == 0u64 || abs_n == 1u64 {
+            return .One
+        }
+        return .Other
+    }
+
+    // East Slavic (Russian, Ukrainian).
+    if code == "ru" || code == "uk" {
+        if mod10 == 1u64 && mod100 != 11u64 {
+            return .One
+        }
+        if mod10 >= 2u64 && mod10 <= 4u64 && (mod100 < 12u64 || mod100 > 14u64) {
+            return .Few
+        }
+        if mod10 == 0u64 || (mod10 >= 5u64 && mod10 <= 9u64) || (mod100 >= 11u64 && mod100 <= 14u64) {
+            return .Many
+        }
+        return .Other
+    }
+
+    // Polish.
+    if code == "pl" {
+        if abs_n == 1u64 {
+            return .One
+        }
+        if mod10 >= 2u64 && mod10 <= 4u64 && (mod100 < 12u64 || mod100 > 14u64) {
+            return .Few
+        }
+        if (abs_n != 1u64 && mod10 <= 1u64) || (mod10 >= 5u64 && mod10 <= 9u64) || (mod100 >= 12u64 && mod100 <= 14u64) {
+            return .Many
+        }
+        return .Other
+    }
+
+    // Czech and Slovak (integer rule).
+    if code == "cs" || code == "sk" {
+        if abs_n == 1u64 {
+            return .One
+        }
+        if abs_n >= 2u64 && abs_n <= 4u64 {
+            return .Few
+        }
+        return .Other
+    }
+
+    // Arabic.
+    if code == "ar" {
+        if abs_n == 0u64 {
+            return .Zero
+        }
+        if abs_n == 1u64 {
+            return .One
+        }
+        if abs_n == 2u64 {
+            return .Two
+        }
+        if mod100 >= 3u64 && mod100 <= 10u64 {
+            return .Few
+        }
+        if mod100 >= 11u64 && mod100 <= 99u64 {
+            return .Many
+        }
+        return .Other
+    }
+
+    // English, German, Dutch, Spanish, Italian, and default fallback.
+    if abs_n == 1u64 {
+        .One
+    } else {
+        .Other
+    }
+}
+
+/// Computes the CLDR ordinal plural category for integer `n` in `lang`.
+/// For example, English yields `One` (1st), `Two` (2nd), `Few` (3rd), `Other` (4th, 11th, 12th, 13th).
+pub fn ordinal_plural(lang: str, n: i64) -> PluralCategory {
+    let code = base_lang_code(lang)
+    let abs_n = abs_i64_u64(n)
+    let mod10 = abs_n % 10u64
+    let mod100 = abs_n % 100u64
+
+    if code == "en" {
+        if mod10 == 1u64 && mod100 != 11u64 {
+            return .One
+        }
+        if mod10 == 2u64 && mod100 != 12u64 {
+            return .Two
+        }
+        if mod10 == 3u64 && mod100 != 13u64 {
+            return .Few
+        }
+        return .Other
+    }
+
+    if code == "fr" {
+        if abs_n == 1u64 {
+            return .One
+        }
+        return .Other
+    }
+
+    if code == "it" {
+        if abs_n == 8u64 || abs_n == 11u64 || abs_n == 80u64 || abs_n == 800u64 {
+            return .Many
+        }
+        return .Other
+    }
+
+    if code == "uk" {
+        if mod10 == 3u64 && mod100 != 13u64 {
+            return .Few
+        }
+        return .Other
+    }
+
+    .Other
+}

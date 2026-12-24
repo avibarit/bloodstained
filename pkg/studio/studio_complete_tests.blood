@@ -1,0 +1,197 @@
+namespace bloodstained_studio
+
+@derive(Copy, Eq, Show)
+enum StudioCompleteMsg {
+    Noop
+}
+
+struct StudioCompleteState {
+    pub dummy: u32,
+}
+
+priv fn draw_math_inline_fixture(app: StudioCompleteState, mut v: ui.View<StudioCompleteMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }, |mut v| {
+        draw_math_inline(mut v, "emc", "E = mc^2", pal)
+        draw_math_inline(mut v, "quad", "\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", pal)
+    })
+}
+
+priv fn draw_math_display_fixture(app: StudioCompleteState, mut v: ui.View<StudioCompleteMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }, |mut v| {
+        draw_math_display(mut v, "quad", "\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}", pal)
+        draw_math_display(mut v, "sum", "\\sum_{i=1}^{n} i^2", pal)
+        draw_math_display(mut v, "emc", "E = mc^2", pal)
+    })
+}
+
+priv fn draw_math_error_fixture(app: StudioCompleteState, mut v: ui.View<StudioCompleteMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }, |mut v| {
+        draw_math_inline(mut v, "bad_inline", "\\frac{1}{", pal)
+        draw_math_display(mut v, "bad_display", "\\unknowncmd{x}", pal)
+    })
+}
+
+priv fn draw_streaming_md_mid_fixture(app: StudioCompleteState, mut v: ui.View<StudioCompleteMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let src = "# Streaming\n\nHere is some **bold** text and code:\n\n```blood\nlet x = 1\nlet y = 2\n```\n\nDone."
+    let st = StreamRevealState {
+        revealed_words: 12u64,
+        accum_ms: 0.0,
+        words_per_sec: 20.0,
+        done: false,
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0) }, |mut v| {
+        draw_streaming_markdown(mut v, "stream", src, st, pal)
+    })
+}
+
+priv fn draw_streaming_md_done_fixture(app: StudioCompleteState, mut v: ui.View<StudioCompleteMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let src = "# Complete\n\nAll words are visible now."
+    let st = StreamRevealState {
+        revealed_words: count_words(src),
+        accum_ms: 0.0,
+        words_per_sec: 20.0,
+        done: true,
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0) }, |mut v| {
+        draw_streaming_markdown(mut v, "stream_done", src, st, pal)
+    })
+}
+
+test "math view renders inline and display equations via math.tex headlessly" {
+    let scene_inline = ui.Scene.new<StudioCompleteMsg>(640.0, 260.0)
+    let shell_inline = ui.FakeShell {}
+    let text_inline = ui.OutlineText {}
+    let _ = scene_inline.step_with(StudioCompleteState { dummy: 0u32 }, mut shell_inline, text_inline, draw_math_inline_fixture)
+    assert shell_inline.presented == 1u64
+    assert shell_inline.runs >= 8u64
+    assert shell_inline.strokes >= 1u64
+
+    let scene_display = ui.Scene.new<StudioCompleteMsg>(720.0, 420.0)
+    let shell_display = ui.FakeShell {}
+    let text_display = ui.OutlineText {}
+    let _ = scene_display.step_with(StudioCompleteState { dummy: 0u32 }, mut shell_display, text_display, draw_math_display_fixture)
+    assert shell_display.presented == 1u64
+    assert shell_display.runs >= 12u64
+    assert shell_display.strokes >= 1u64
+}
+
+test "math view falls back to crimson error callout for invalid LaTeX" {
+    let err_box = try {
+        let _ = typeset_math("\\frac{1}{", .Display, 18.0)?
+        false
+    } catch {
+        e => {
+            let msg = math_error_message(e)
+            assert !msg.is_empty()
+            true
+        }
+    }
+    assert err_box
+
+    let scene = ui.Scene.new<StudioCompleteMsg>(640.0, 320.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(StudioCompleteState { dummy: 0u32 }, mut shell, text, draw_math_error_fixture)
+    assert shell.presented == 1u64
+    assert shell.quads >= 2u64
+    assert shell.runs >= 4u64
+}
+
+test "StreamRevealState advances, resets, clamps, and finishes accurately" {
+    let s = StreamRevealState.new(10.0)
+    assert s.revealed_words == 0u64
+    assert !s.done
+
+    // 50ms at 10 words/sec (100ms/word) accumulates without revealing yet.
+    s.advance(50.0, 6u64)
+    assert s.revealed_words == 0u64
+    assert !s.done
+
+    // Another 250ms brings total to 300ms -> 3 words revealed.
+    s.advance(250.0, 6u64)
+    assert s.revealed_words == 3u64
+    assert !s.done
+
+    // Negative / NaN dt must be ignored safely.
+    s.advance(-100.0, 6u64)
+    s.advance(std.f32.NAN, 6u64)
+    assert s.revealed_words == 3u64
+
+    // Huge dt completes and clamps to total_words.
+    s.advance(5000.0, 6u64)
+    assert s.revealed_words == 6u64
+    assert s.done
+
+    // Reset returns to initial unrevealed state.
+    s.reset()
+    assert s.revealed_words == 0u64
+    assert s.accum_ms == 0.0
+    assert !s.done
+
+    // Finish snaps to total_words and marks done.
+    s.finish(6u64)
+    assert s.revealed_words == 6u64
+    assert s.done
+
+    // Zero total words immediately completes.
+    let s0 = StreamRevealState.new(5.0)
+    s0.advance(10.0, 0u64)
+    assert s0.done
+    assert s0.revealed_words == 0u64
+}
+
+test "count_words and slice_first_words preserve UTF-8 and close open code fences" {
+    assert count_words("") == 0u64
+    assert count_words("   \n\t  ") == 0u64
+    assert count_words("hello world") == 2u64
+    assert count_words("αβγ 🚀 café") == 3u64
+
+    assert slice_first_words("one two three", 0u64) == ""
+    assert slice_first_words("one two three", 2u64) == "one two"
+    assert slice_first_words("one two three", 10u64) == "one two three"
+
+    // Multi-byte UTF-8 words must remain intact.
+    assert slice_first_words("αβγ 🚀 café end", 2u64) == "αβγ 🚀"
+
+    // Mid-stream backtick fence must be closed cleanly.
+    let md_fence = "Intro\n```blood\nlet x = 1\nlet y = 2\n```\nAfter"
+    let mid = slice_first_words(md_fence, 6u64)
+    assert mid.starts_with("Intro\n```blood\nlet x = 1")
+    assert mid.ends_with("\n```")
+
+    // Mid-stream tilde fence must be closed with matching tildes.
+    let tilde_fence = "~~~rust\nfn main() {}\n~~~"
+    let mid_tilde = slice_first_words(tilde_fence, 2u64)
+    assert mid_tilde.ends_with("\n~~~")
+
+    // Once past the closing fence, no extra fence should be appended.
+    let full = slice_first_words(md_fence, count_words(md_fence))
+    assert full.ends_with("After")
+}
+
+test "draw_streaming_markdown renders partial with cursor pill and completed without cursor pill" {
+    let scene_mid = ui.Scene.new<StudioCompleteMsg>(680.0, 360.0)
+    let shell_mid = ui.FakeShell {}
+    let text_mid = ui.OutlineText {}
+    let _ = scene_mid.step_with(StudioCompleteState { dummy: 0u32 }, mut shell_mid, text_mid, draw_streaming_md_mid_fixture)
+    assert shell_mid.presented == 1u64
+    assert shell_mid.runs >= 4u64
+    assert shell_mid.quads >= 2u64
+
+    let scene_done = ui.Scene.new<StudioCompleteMsg>(680.0, 260.0)
+    let shell_done = ui.FakeShell {}
+    let text_done = ui.OutlineText {}
+    let _ = scene_done.step_with(StudioCompleteState { dummy: 0u32 }, mut shell_done, text_done, draw_streaming_md_done_fixture)
+    assert shell_done.presented == 1u64
+    assert shell_done.runs >= 2u64
+}

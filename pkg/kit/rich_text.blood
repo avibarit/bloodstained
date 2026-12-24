@@ -1,0 +1,129 @@
+namespace bloodstained_kit
+
+/// One inline styled span for rich commentary, move notation, and clickable move links.
+pub struct TextSpan<Msg> {
+    pub text: str,
+    pub role: bloodstained_themes.TypeRole,
+    pub color: Option<ui.Color>,
+    pub bg: Option<ui.Color>,
+    pub on_click: Option<Msg>,
+}
+
+/// Plain body-colored text span.
+pub fn TextSpan.plain<Msg>(move text: str) -> TextSpan<Msg> {
+    TextSpan {
+        text,
+        role: .Body,
+        color: .None,
+        bg: .None,
+        on_click: .None,
+    }
+}
+
+/// Styled non-interactive span (bold, mono notation, colored badge, etc.).
+pub fn TextSpan.styled<Msg>(
+    move text: str,
+    role: bloodstained_themes.TypeRole,
+    color: Option<ui.Color>,
+    bg: Option<ui.Color>,
+) -> TextSpan<Msg> {
+    TextSpan {
+        text,
+        role,
+        color,
+        bg,
+        on_click: .None,
+    }
+}
+
+/// Clickable inline span (for inline move chips in the Reader & Studio views).
+pub fn TextSpan.link<Msg>(
+    move text: str,
+    role: bloodstained_themes.TypeRole,
+    color: Option<ui.Color>,
+    bg: Option<ui.Color>,
+    move msg: Msg,
+) -> TextSpan<Msg> {
+    TextSpan {
+        text,
+        role,
+        color,
+        bg,
+        on_click: .Some(move msg),
+    }
+}
+
+/// Renders a horizontal sequence of mixed inline styled spans (plain prose, bold, mono,
+/// tinted badges, and clickable inline chips).
+pub fn draw_rich_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spans: [TextSpan<Msg>],
+    pal: bloodstained_themes.Palette,
+    gap: f32,
+) {
+    let row_gap = if gap >= 0.0 { gap } else { 4.0 }
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: row_gap, align: .Center }, |mut v| {
+        for i in 0u64..spans.len() {
+            let sp = spans[i].clone()
+            let fg = sp.color ?? (if sp.on_click is .Some(_) { pal.accent } else { pal.ink })
+            let fnt = bloodstained_themes.font_for(sp.role)
+            let is_chip = sp.bg is .Some(_) || sp.on_click is .Some(_)
+            let txt_st = v.style(ui.Style {
+                color: .Some(fg),
+                font: fnt,
+                ..ui.Style.plain()
+            })
+            if is_chip {
+                let bg = sp.bg ?? pal.elevated
+                let bd = if sp.on_click is .Some(_) {
+                    bloodstained_themes.with_alpha(fg, 0.32)
+                } else {
+                    pal.rule_subtle
+                }
+                let chip_st = v.style(ui.Style {
+                    pad: ui.Insets.xy(6.0, 2.0),
+                    radius: bloodstained_themes.R_XS,
+                    squircle: true,
+                    corners: ui.CornerShape.Squircle,
+                    border_w: 0.75,
+                    bg: .Some(bg),
+                    hover_bg: .Some(if sp.on_click is .Some(_) { pal.hover } else { bg }),
+                    pressed_bg: .Some(if sp.on_click is .Some(_) { pal.press } else { bg }),
+                    border: .Some(bd),
+                    color: .Some(fg),
+                    font: fnt,
+                    ..ui.Style.plain()
+                })
+                let click_msg = sp.on_click
+                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, align: .Center, style: chip_st }, |mut v| {
+                    if click_msg is .Some(m) {
+                        v.on_click(move m)
+                    }
+                    v.text("span", sp.text, txt_st)
+                })
+            } else {
+                v.text_box("s", sp.text, .Hug, .Hug, txt_st)
+            }
+        }
+    })
+}
+
+/// Renders multiple lines of mixed inline styled spans stacked vertically.
+pub fn draw_rich_paragraph<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    lines: [Vec<TextSpan<Msg>>],
+    pal: bloodstained_themes.Palette,
+    line_gap: f32,
+    span_gap: f32,
+) {
+    let lg = if line_gap >= 0.0 { line_gap } else { 6.0 }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: lg, align: .Start }, |mut v| {
+        for i in 0u64..lines.len() {
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                draw_rich_row(mut v, "line", lines[i].view_of(), pal, span_gap)
+            })
+        }
+    })
+}

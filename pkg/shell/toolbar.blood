@@ -1,0 +1,227 @@
+/// Pure-Blood horizontal toolbar and tab strip widgets.
+namespace bloodstained_shell
+
+/// Visual indicator style for tabs in `draw_tab_strip` and `draw_tab_strip_state`.
+@derive(Copy, Eq, Hash, Show)
+pub enum TabStyle {
+    Pill
+    Underline
+}
+
+/// Specification for a single tab in `draw_tab_strip`.
+pub struct TabItemSpec<Msg> {
+    pub key: str
+    pub label: str
+    pub active: bool
+    pub closable: bool
+    pub on_select: Msg
+    pub on_close: Option<Msg>
+}
+
+/// Draws a clean horizontal toolbar bar with `pal.surface` fill, bottom `pal.rule` hairline,
+/// and left, center, and right content slots.
+pub fn draw_toolbar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    height: f32,
+    pal: bloodstained_themes.Palette,
+    left: |mut ui.View<Msg>| -> (),
+    center: |mut ui.View<Msg>| -> (),
+    right: |mut ui.View<Msg>| -> (),
+) {
+    let h = std.f32.max(1.0, height)
+    let inner_h = std.f32.max(0.0, h - 1.0)
+    let bg_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: h }, style: bg_st }) { mut v =>
+        let pad = ui.Insets.xy(12.0, 0.0)
+        v.row("content", ui.Box { w: .Fill, h: .Fixed { pt: inner_h }, align: .Center, justify: .SpaceBetween, pad }) { mut v =>
+            v.row("left", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                left(mut v)
+            }
+            v.row("center", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                center(mut v)
+            }
+            v.row("right", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                right(mut v)
+            }
+        }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+    }
+}
+
+priv fn draw_single_tab<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
+    style: TabStyle,
+    pal: bloodstained_themes.Palette,
+    on_select: Msg,
+    on_close: Option<Msg>,
+) {
+    let close_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 1.0),
+        radius: bloodstained_themes.R_XS,
+        corners: ui.CornerShape.Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink_muted),
+        hover_color: .Some(pal.ink),
+        pressed_color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+
+    match style {
+        .Pill => {
+            let pill_bg = if active { pal.accent_tint } else { ui.Color.clear() }
+            let pill_fg = if active { pal.accent } else { pal.ink_muted }
+            let pill_bd = if active {
+                bloodstained_themes.with_alpha(pal.accent, 0.30)
+            } else {
+                ui.Color.clear()
+            }
+            let wrap_st = v.style(ui.Style {
+                pad: ui.Insets.xy(4.0, 2.0),
+                radius: bloodstained_themes.R_SM,
+                squircle: true,
+                corners: ui.CornerShape.Squircle,
+                border_w: if active { 1.0 } else { 0.0 },
+                bg: .Some(pill_bg),
+                border: .Some(pill_bd),
+                ..ui.Style.plain()
+            })
+            let btn_st = v.style(ui.Style {
+                pad: ui.Insets.xy(8.0, 3.0),
+                radius: bloodstained_themes.R_XS,
+                corners: ui.CornerShape.Rounded,
+                bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(if active { ui.Color.clear() } else { pal.hover }),
+                pressed_bg: .Some(pal.press),
+                color: .Some(pill_fg),
+                hover_color: .Some(if active { pal.accent } else { pal.ink }),
+                pressed_color: .Some(if active { pal.accent } else { pal.ink }),
+                font: bloodstained_themes.font_for(if active { .XsBold } else { .XsMed }),
+                ..ui.Style.plain()
+            })
+            v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: wrap_st }) { mut v =>
+                v.button_box("btn", label, .Hug, .Hug, btn_st, on_select.clone())
+                if on_close is .Some(close_msg) {
+                    v.button_box("close", "×", .Hug, .Hug, close_st, close_msg.clone())
+                }
+            }
+        },
+        .Underline => {
+            let btn_st = v.style(ui.Style {
+                pad: ui.Insets.xy(10.0, 0.0),
+                bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(pal.hover),
+                pressed_bg: .Some(pal.press),
+                color: .Some(if active { pal.accent } else { pal.ink_muted }),
+                hover_color: .Some(if active { pal.accent } else { pal.ink }),
+                pressed_color: .Some(if active { pal.accent } else { pal.ink }),
+                font: bloodstained_themes.font_for(if active { .SmBold } else { .SmMed }),
+                ..ui.Style.plain()
+            })
+            let ind_st = v.style(ui.Style {
+                bg: .Some(if active { pal.accent } else { ui.Color.clear() }),
+                radius: 1.5,
+                corners: ui.CornerShape.Rounded,
+                ..ui.Style.plain()
+            })
+            v.col(key, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("inner", ui.Box { w: .Hug, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
+                    v.button_box("btn", label, .Hug, .Fill, btn_st, on_select.clone())
+                    if on_close is .Some(close_msg) {
+                        v.button_box("close", "×", .Hug, .Hug, close_st, close_msg.clone())
+                    }
+                }
+                v.rect("ind", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: ind_st })
+            }
+        },
+    }
+}
+
+/// Draws a horizontal tab strip from an explicit slice of `TabItemSpec<Msg>`.
+pub fn draw_tab_strip<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    tabs: [TabItemSpec<Msg>],
+    style: TabStyle,
+    pal: bloodstained_themes.Palette,
+) {
+    let strip_h: f32 = 34.0
+    let bg_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: strip_h }, style: bg_st }) { mut v =>
+        let pad = ui.Insets.xy(8.0, 0.0)
+        v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: strip_h - 1.0 }, gap: 4.0, align: .Center, pad }) { mut v =>
+            for tab in tabs {
+                let close_opt: Option<Msg> = if tab.closable {
+                    match tab.on_close {
+                        .Some(cm) => .Some(cm.clone()),
+                        .None => .None,
+                    }
+                } else {
+                    .None
+                }
+                draw_single_tab(mut v, tab.key, tab.label, tab.active, style, pal, tab.on_select.clone(), close_opt)
+            }
+        }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+    }
+}
+
+/// Draws a horizontal tab strip directly from `bloodstained_headless.TabStripState`.
+pub fn draw_tab_strip_state<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: bloodstained_headless.TabStripState,
+    style: TabStyle,
+    closable: bool,
+    pal: bloodstained_themes.Palette,
+    on_select: |u64| -> Msg,
+    on_close: |u64| -> Msg,
+) {
+    let strip_h: f32 = 34.0
+    let bg_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: strip_h }, style: bg_st }) { mut v =>
+        let pad = ui.Insets.xy(8.0, 0.0)
+        v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: strip_h - 1.0 }, gap: 4.0, align: .Center, pad }) { mut v =>
+            let count = state.tabs.len()
+            for i in 0u64..count {
+                let active = i == state.active
+                let lbl = state.tabs[i]
+                let close_opt: Option<Msg> = if closable { .Some(on_close(i)) } else { .None }
+                v.col_ix(i, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    draw_single_tab(mut v, "tab", lbl, active, style, pal, on_select(i), close_opt)
+                }
+            }
+        }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+    }
+}

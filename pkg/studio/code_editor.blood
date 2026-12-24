@@ -1,0 +1,287 @@
+namespace bloodstained_studio
+
+/// Maps a `syntax.Tone` token class onto a high-contrast semantic color for `pal`.
+@budget(max_heap_allocs: 0)
+pub fn syntax_tone_color(tone: syntax.Tone, pal: bloodstained_themes.Palette) -> ui.Color {
+    match tone {
+        .Plain | .Space => pal.ink,
+        .Keyword => if pal.is_dark { bloodstained_themes.rgb(0xC678DDu32) } else { bloodstained_themes.rgb(0x8839EFu32) },
+        .StringLit => if pal.is_dark { bloodstained_themes.rgb(0x98C379u32) } else { bloodstained_themes.rgb(0x1F5E43u32) },
+        .Comment => pal.ink_muted,
+        .Number => pal.amber,
+        .Type => pal.blue,
+        .Function => pal.accent,
+        .Property => if pal.is_dark { bloodstained_themes.rgb(0xE06C75u32) } else { bloodstained_themes.rgb(0xB83A2Du32) },
+        .Parameter => if pal.is_dark { bloodstained_themes.rgb(0xE5C07Bu32) } else { bloodstained_themes.rgb(0x8A5A10u32) },
+        .Variable => pal.ink,
+        .Constant => pal.amber,
+        .Operator => pal.blue,
+        .Punctuation => pal.ink_muted,
+        .Addition => if pal.is_dark { bloodstained_themes.rgb(0x5BC289u32) } else { bloodstained_themes.rgb(0x1F6F43u32) },
+        .Deletion => pal.crimson,
+        .Info => pal.blue,
+    }
+}
+
+/// Computes the 0-based logical `(line, col_byte)` position for byte offset `offset` inside `text`.
+pub fn byte_offset_to_line_col(text: str, offset: u64) -> (u64, u64) {
+    let lim: u64 = if offset < text.len() { offset } else { text.len() }
+    let line: u64 = 0u64
+    let col_start: u64 = 0u64
+    for i in 0u64..lim {
+        if text.byte(i) == 10u8 {
+            line = line + 1u64
+            col_start = i + 1u64
+        }
+    }
+    (line, lim - col_start)
+}
+
+/// Returns fold indicator glyph for logical `line_idx`:
+/// `"▸"` if a collapsed fold starts here, `"▾"` if an expanded fold starts here, else `""`.
+pub fn fold_glyph_for_line(display: bloodstained_edit.DisplayMap, line_idx: u64) -> (str, u64) {
+    for fold in display.folds {
+        if fold.start_line == line_idx {
+            let hidden = if fold.end_line > fold.start_line { fold.end_line - fold.start_line } else { 0u64 }
+            if fold.collapsed {
+                return ("▸", hidden)
+            }
+            return ("▾", 0u64)
+        }
+    }
+    ("", 0u64)
+}
+
+priv fn format_line_number(n: u64, width: u64) -> str {
+    let s = "${n}"
+    if s.len() >= width {
+        return s
+    }
+    let pad = std.text.repeat(" ", width - s.len())
+    "${pad}${s}"
+}
+
+priv fn digit_width(max_num: u64) -> u64 {
+    let s = "${max_num}"
+    if s.len() < 2u64 { 2u64 } else { s.len() }
+}
+
+/// Renders a syntax-highlighted code editor surface powered by `bloodstained_edit.RichEditor`
+/// and Blood's `syntax` line lexer. Features a tabular-mono line-number gutter, fold indicators
+/// from `editor.display`, active caret line highlight, and cross-line syntax highlighting.
+pub fn draw_code_editor<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    editor: bloodstained_edit.RichEditor,
+    language: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let all_lines = editor.lines()
+    let total_lines = all_lines.len()
+    let gutter_digits = digit_width(if total_lines == 0u64 { 1u64 } else { total_lines })
+    let gutter_w: f32 = 24.0 + gutter_digits.to_f32() * 8.0
+
+    let (caret_line, caret_col) = if !editor.carets.is_empty() {
+        byte_offset_to_line_col(editor.text, editor.carets[0u64].head)
+    } else {
+        (0u64, 0u64)
+    }
+
+    let frame_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let header_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0),
+        bg: .Some(pal.elevated),
+        ..ui.Style.plain()
+    })
+    let gutter_st = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 2.0),
+        bg: .Some(bloodstained_themes.with_alpha(pal.rail, 0.85)),
+        ..ui.Style.plain()
+    })
+    let gutter_num_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let gutter_active_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let fold_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let row_normal_st = v.style(ui.Style {
+        pad: ui.Insets.xy(0.0, 1.0),
+        bg: .Some(pal.surface),
+        ..ui.Style.plain()
+    })
+    let row_active_st = v.style(ui.Style {
+        pad: ui.Insets.xy(0.0, 1.0),
+        bg: .Some(bloodstained_themes.with_alpha(pal.accent, if pal.is_dark { 0.12 } else { 0.08 })),
+        ..ui.Style.plain()
+    })
+    let caret_bar_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        radius: 1.0,
+        ..ui.Style.plain()
+    })
+    let header_meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let fold_badge_st = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 1.0),
+        radius: bloodstained_themes.R_XS,
+        bg: .Some(pal.accent_tint),
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.Xxs),
+        ..ui.Style.plain()
+    })
+    let fold_badge_txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.Xxs),
+        ..ui.Style.plain()
+    })
+
+    // Keep cross-line lexer state accurate across collapsed folds by lexing every logical line.
+    let lexer = syntax.start(language)
+    let spans_buf: Vec<syntax.Span> = Vec.new<syntax.Span>()
+    let line_tokens: Vec<Vec<syntax.Span>> = Vec.with_capacity<Vec<syntax.Span>>(total_lines)
+    for li in 0u64..total_lines {
+        let raw_line = all_lines[li]
+        let display_line = if editor.secure_mode {
+            std.text.repeat(editor.mask_char, std.text.grapheme_count(raw_line))
+        } else {
+            raw_line
+        }
+        syntax.lex_line(mut lexer, display_line, mut spans_buf)
+        line_tokens.push(spans_buf.clone())
+    }
+
+    let visible_indices = editor.display.visible_lines()
+    let lang_label = if language.is_empty() { "plain" } else { language }
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: frame_st }, |mut v| {
+        // Editor status header bar
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween, style: header_st }, |mut v| {
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                bloodstained_kit.draw_pill(
+                    mut v,
+                    "lang_pill",
+                    lang_label,
+                    pal.accent_tint,
+                    pal.accent,
+                    bloodstained_themes.with_alpha(pal.accent, 0.3),
+                )
+                v.text("stats", "${total_lines} lines", header_meta_st)
+            })
+            v.text("caret_pos", "Ln ${caret_line + 1u64}, Col ${caret_col + 1u64}", header_meta_st)
+        })
+        bloodstained_kit.draw_divider(mut v, "hdr_rule", pal)
+
+        // Scrollable code body
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }, |mut v| {
+            for vi in 0u64..visible_indices.len() {
+                let li = visible_indices[vi]
+                if li >= total_lines {
+                    continue
+                }
+                let is_active = li == caret_line
+                let raw_line = all_lines[li]
+                let display_line = if editor.secure_mode {
+                    std.text.repeat(editor.mask_char, std.text.grapheme_count(raw_line))
+                } else {
+                    raw_line
+                }
+                let (fglyph, hidden_count) = fold_glyph_for_line(editor.display, li)
+                let row_st = if is_active { row_active_st } else { row_normal_st }
+                let num_st = if is_active { gutter_active_st } else { gutter_num_st }
+                let ln_txt = format_line_number(li + 1u64, gutter_digits)
+                let toks = line_tokens[li].view_of()
+
+                v.row_ix(li, ui.Box { w: .Fill, h: .Hug, align: .Center, style: row_st }, |mut v| {
+                    // Tabular-mono gutter + fold glyph
+                    v.row("gutter", ui.Box {
+                        w: .Fixed { pt: gutter_w },
+                        h: .Hug,
+                        gap: 4.0,
+                        align: .Center,
+                        justify: .End,
+                        style: gutter_st,
+                    }, |mut v| {
+                        v.text_box("ln", ln_txt, .Hug, .Hug, num_st)
+                        let fg_out = if fglyph.is_empty() { " " } else { fglyph }
+                        v.text_box("fold", fg_out, .Fixed { pt: 12.0 }, .Hug, fold_st)
+                    })
+
+                    // Subtle vertical gutter divider (highlighted on caret line)
+                    let div_col = if is_active { pal.accent } else { pal.rule_subtle }
+                    let div_st = v.style(ui.Style { bg: .Some(div_col), ..ui.Style.plain() })
+                    v.rect("grule", ui.Box.fixed(if is_active { 2.0 } else { 1.0 }, 18.0).with_style(div_st))
+
+                    // Syntax-highlighted code spans
+                    v.row("code", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 2.0), align: .Center }, |mut v| {
+                        let line_bs: [u8] = display_line
+                        if toks.is_empty() || display_line.is_empty() {
+                            if is_active {
+                                v.rect("caret", ui.Box.fixed(2.0, 15.0).with_style(caret_bar_st))
+                            }
+                            let fallback_st = v.style(ui.Style {
+                                color: .Some(pal.ink),
+                                font: bloodstained_themes.font_for(.MonoSm),
+                                ..ui.Style.plain()
+                            })
+                            v.text_box("empty", " ", .Hug, .Hug, fallback_st)
+                        } else {
+                            let emitted_caret: bool = false
+                            for ti in 0u64..toks.len {
+                                let sp = toks[ti]
+                                if sp.start >= sp.end || sp.end > line_bs.len {
+                                    continue
+                                }
+                                let seg_txt = std.text.from_utf8_lossy(line_bs[sp.start..sp.end])
+                                let col = syntax_tone_color(sp.tone, pal)
+                                let tok_st = v.style(ui.Style {
+                                    color: .Some(col),
+                                    font: bloodstained_themes.font_for(.MonoSm),
+                                    ..ui.Style.plain()
+                                })
+                                if is_active && !emitted_caret && caret_col >= sp.start && caret_col < sp.end {
+                                    v.rect("caret", ui.Box.fixed(2.0, 15.0).with_style(caret_bar_st))
+                                    emitted_caret = true
+                                }
+                                v.text_box("t_${ti}", seg_txt, .Hug, .Hug, tok_st)
+                            }
+                            if is_active && !emitted_caret {
+                                v.rect("caret_end", ui.Box.fixed(2.0, 15.0).with_style(caret_bar_st))
+                            }
+                        }
+                        if hidden_count > 0u64 {
+                            v.row("folded_badge", ui.Box {
+                                w: .Hug,
+                                h: .Hug,
+                                align: .Center,
+                                style: fold_badge_st,
+                            }, |mut v| {
+                                v.text_box("cnt", "⋯ ${hidden_count} folded", .Hug, .Hug, fold_badge_txt_st)
+                            })
+                        }
+                    })
+                })
+            }
+        })
+    })
+}

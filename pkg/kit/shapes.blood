@@ -1,0 +1,147 @@
+namespace bloodstained_kit
+
+priv const TAU: f32 = 6.283185307179586
+
+/// Vector arrow annotation in canvas-local point coordinates.
+@derive(Copy, Eq)
+pub struct BoardArrow {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub shaft_w: f32,
+    pub head_len: f32,
+    pub head_w: f32,
+    pub color: ui.Color,
+}
+
+/// Square highlight annotation centered at `(cx, cy)` with half-width `half_size`.
+@derive(Copy, Eq)
+pub struct BoardHighlight {
+    pub cx: f32,
+    pub cy: f32,
+    pub half_size: f32,
+    pub color: ui.Color,
+}
+
+/// Circular ring annotation centered at `(cx, cy)`.
+@derive(Copy, Eq)
+pub struct BoardRing {
+    pub cx: f32,
+    pub cy: f32,
+    pub radius: f32,
+    pub stroke_w: f32,
+    pub color: ui.Color,
+}
+
+/// Constructs a `BoardArrow` with balanced chess-board proportions scaled by `sq_px`.
+@budget(max_heap_allocs: 0)
+pub fn BoardArrow.for_square_size(x1: f32, y1: f32, x2: f32, y2: f32, sq_px: f32, color: ui.Color) -> BoardArrow {
+    BoardArrow {
+        x1,
+        y1,
+        x2,
+        y2,
+        shaft_w: sq_px * 0.14,
+        head_len: sq_px * 0.34,
+        head_w: sq_px * 0.22,
+        color,
+    }
+}
+
+/// Computes the pixel center of a 0-indexed `(file, rank)` chess square.
+@budget(max_heap_allocs: 0)
+pub fn square_center(file: u32, rank: u32, flipped: bool, sq_px: f32) -> (f32, f32) {
+    let col: u32 = if flipped { 7u32 - file } else { file }
+    let row: u32 = if flipped { rank } else { 7u32 - rank }
+    ((col.to_f32() + 0.5) * sq_px, (row.to_f32() + 0.5) * sq_px)
+}
+
+/// Paints a crisp chess arrow (round-capped shaft ending at the arrowhead base + solid triangle tip).
+@budget(max_heap_allocs: 0)
+pub fn paint_arrow(a: BoardArrow, mut c: ui.canvas.Ctx) {
+    let dx: f32 = a.x2 - a.x1
+    let dy: f32 = a.y2 - a.y1
+    let len: f32 = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 1.0 || !std.f32.is_finite(len) {
+        return
+    }
+    let ux: f32 = dx / len
+    let uy: f32 = dy / len
+    let head_len: f32 = if a.head_len > len * 0.85 { len * 0.85 } else { std.f32.max(0.0, a.head_len) }
+    let tip = ui.canvas.Pt.new(a.x2, a.y2)
+    let base = ui.canvas.Pt.new(a.x2 - ux * head_len, a.y2 - uy * head_len)
+    let px: f32 = -uy
+    let py: f32 = ux
+    let left = ui.canvas.Pt.new(base.x + px * a.head_w, base.y + py * a.head_w)
+    let right = ui.canvas.Pt.new(base.x - px * a.head_w, base.y - py * a.head_w)
+
+    let shaft = ui.canvas.StrokeStyle {
+        width: std.f32.max(0.5, a.shaft_w),
+        ink: a.color,
+        caps: ui.CAP_ROUND,
+    }
+    c.line(ui.canvas.Pt.new(a.x1, a.y1), base, shaft)
+    c.tri_solid(tip, left, right, a.color, 0u32)
+}
+
+/// Paints a crisp circular ring stroke centered at `(cx, cy)`.
+@budget(max_heap_allocs: 0)
+pub fn paint_ring(cx: f32, cy: f32, radius: f32, stroke_w: f32, color: ui.Color, mut c: ui.canvas.Ctx) {
+    if radius <= 0.0 || stroke_w <= 0.0 {
+        return
+    }
+    let st = ui.canvas.StrokeStyle {
+        width: stroke_w,
+        ink: color,
+        caps: ui.CAP_ROUND,
+    }
+    c.arc(ui.canvas.Pt.new(cx, cy), radius, 0.0, TAU, st)
+}
+
+/// Paints a filled square highlight centered at `(h.cx, h.cy)` with side length `2 * h.half_size`.
+@budget(max_heap_allocs: 0)
+pub fn paint_square_highlight(h: BoardHighlight, mut c: ui.canvas.Ctx) {
+    if h.half_size <= 0.0 {
+        return
+    }
+    let p0 = ui.canvas.Pt.new(h.cx - h.half_size, h.cy - h.half_size)
+    let p1 = ui.canvas.Pt.new(h.cx + h.half_size, h.cy - h.half_size)
+    let p2 = ui.canvas.Pt.new(h.cx + h.half_size, h.cy + h.half_size)
+    let p3 = ui.canvas.Pt.new(h.cx - h.half_size, h.cy + h.half_size)
+    c.tri_solid(p0, p1, p2, h.color, 0u32)
+    c.tri_solid(p0, p2, p3, h.color, 0u32)
+}
+
+/// Paints a full annotation overlay: square highlights underneath, then arrows, then rings.
+@budget(max_heap_allocs: 0)
+pub fn paint_board_annotations(
+    highlights: [BoardHighlight],
+    arrows: [BoardArrow],
+    rings: [BoardRing],
+    mut c: ui.canvas.Ctx,
+) {
+    for h in highlights {
+        paint_square_highlight(h, mut c)
+    }
+    for a in arrows {
+        paint_arrow(a, mut c)
+    }
+    for r in rings {
+        paint_ring(r.cx, r.cy, r.radius, r.stroke_w, r.color, mut c)
+    }
+}
+
+/// Convenience `ui.View.canvas_static` wrapper rendering board annotations into a fixed-size box.
+pub fn draw_board_annotations<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    size: ui.Size,
+    highlights: [BoardHighlight],
+    arrows: [BoardArrow],
+    rings: [BoardRing],
+) {
+    v.canvas_static(key, size, |mut c| {
+        paint_board_annotations(highlights, arrows, rings, mut c)
+    })
+}

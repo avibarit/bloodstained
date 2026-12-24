@@ -1,0 +1,120 @@
+/// Headless `ui.FakeShell` + `ui.OutlineText` verification tests for `bloodstained_showcase`.
+namespace bloodstained_showcase
+
+priv fn test_update(mut s: ShowcaseState, move msg: ShowcaseMsg, move cmds: ui.Cmds<ShowcaseMsg>) -> ui.Cmds<ShowcaseMsg> {
+    update_state(mut s, move msg, mut cmds)
+    cmds
+}
+
+priv fn step_and_assert_clean(tab: ShowcaseTab, theme: bloodstained_themes.ThemeKind) {
+    let scene = ui.Scene.new<ShowcaseMsg>(1280.0, 840.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let state = initial_state(tab, theme, true)
+    let _ = scene.step_with(state, mut shell, text, draw_showcase)
+    assert shell.presented == 1u64
+    assert shell.quads > 0u64
+    assert shell.runs > 0u64
+    let cfg = ui.LayoutLintConfig {
+        theme: if theme.is_dark() { .Dark } else { .Light },
+    }
+    let findings = ui.lint_layout(scene, cfg)
+    let non_squircle: u64 = 0u64
+    for f in findings {
+        if !(f.rule is .SquircleClip) {
+            non_squircle = non_squircle + 1u64
+            dbg("${tab} / ${theme}: rule=${f.rule} detail=${f.detail} rect=(${f.rect.x},${f.rect.y},${f.rect.w},${f.rect.h}) measured=${f.measured} limit=${f.limit}")
+        }
+    }
+    assert non_squircle == 0u64
+}
+
+test "showcase renders all 5 tabs headlessly with zero layout errors" {
+    step_and_assert_clean(.Kit, .OpenCodeDark)
+    step_and_assert_clean(.Pickers, .WarmPaper)
+    step_and_assert_clean(.Studio, .OpenCodeDark)
+    step_and_assert_clean(.Diagrams, .StudyLamp)
+    step_and_assert_clean(.DevToolsI18n, .OpenCodeLight)
+}
+
+test "showcase cycles across all 4 themes with zero panics" {
+    let scene = ui.Scene.new<ShowcaseMsg>(1280.0, 840.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let state = initial_state(.Kit, .OpenCodeDark, true)
+    let _ = scene.step_with(state, mut shell, text, draw_showcase)
+
+    let expected: [bloodstained_themes.ThemeKind; 4] = [.OpenCodeLight, .WarmPaper, .StudyLamp, .OpenCodeDark]
+    for i in 0u64..4u64 {
+        let cmds = ui.Cmds.new<ShowcaseMsg>()
+        update_state(mut state, .CycleTheme, mut cmds)
+        assert state.theme == expected[i]
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, text, draw_showcase)
+    }
+    assert shell.presented == 5u64
+}
+
+test "showcase overlays (knobs, perf, modal, toast) render cleanly" {
+    let scene = ui.Scene.new<ShowcaseMsg>(1280.0, 840.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let state = initial_state(.Kit, .OpenCodeDark, true)
+
+    let cmds = ui.Cmds.new<ShowcaseMsg>()
+    update_state(mut state, .ToggleKnobs, mut cmds)
+    update_state(mut state, .TogglePerf, mut cmds)
+    update_state(mut state, .ToggleModal, mut cmds)
+    update_state(mut state, .KitPushToast, mut cmds)
+
+    assert state.show_knobs
+    assert state.show_perf
+    assert state.show_modal
+    assert state.toasts.len() == 1u64
+
+    let _ = scene.step_with(state, mut shell, text, draw_showcase)
+    assert shell.presented == 1u64
+    assert shell.runs > 0u64
+}
+
+test "showcase CLI arg parser handles scene, theme, and snap flags" {
+    let args: [str; 6] = ["--scene", "studio", "--theme", "warm_paper", "--snap", "/tmp/out.png"]
+    let cfg = parse_cli_args(args)
+    assert cfg.tab == .Studio
+    assert cfg.theme == .WarmPaper
+    assert cfg.snap_path == .Some("/tmp/out.png")
+
+    let args2: [str; 4] = ["--scene", "i18n", "--theme", "study_lamp"]
+    let cfg2 = parse_cli_args(args2)
+    assert cfg2.tab == .DevToolsI18n
+    assert cfg2.theme == .StudyLamp
+    assert cfg2.snap_path is .None
+}
+
+test "showcase studio diff toggle and streaming reveal state transitions" {
+    let state = initial_state(.Studio, .OpenCodeDark, true)
+    assert state.diff_split
+    let cmds = ui.Cmds.new<ShowcaseMsg>()
+    update_state(mut state, .DiffModeSelect { split: false }, mut cmds)
+    assert !state.diff_split
+    update_state(mut state, .StreamReset, mut cmds)
+    assert !state.stream_state.done
+    update_state(mut state, .StreamFinish, mut cmds)
+    assert state.stream_state.done
+}
+
+test "showcase i18n plural stepper and picker interactions" {
+    let state = initial_state(.Pickers, .WarmPaper, true)
+    let cmds = ui.Cmds.new<ShowcaseMsg>()
+    update_state(mut state, .ColorChanged { hex: 0x43A377u32 }, mut cmds)
+    assert state.picked_hex == 0x43A377u32
+    update_state(mut state, .PadKey { key: .Clear }, mut cmds)
+    assert state.pad_buffer.is_empty()
+    update_state(mut state, .PadKey { key: .Digit { value: 7u8 } }, mut cmds)
+    assert state.pad_buffer == "7"
+    update_state(mut state, .PluralStep { delta: 2i64 }, mut cmds)
+    assert state.plural_count == 5i64
+}

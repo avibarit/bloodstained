@@ -1,0 +1,264 @@
+/// Pure-Blood modal, slide-in sheet, popover card, and popup menu overlay widgets.
+namespace bloodstained_shell
+
+/// Anchor edge for `draw_sheet`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SheetSide {
+    Bottom
+    Right
+}
+
+/// Specification for one item in `draw_popup_menu`.
+pub struct MenuItemSpec<Msg> {
+    pub key: str
+    pub label: str
+    pub shortcut: str
+    pub danger: bool
+    pub disabled: bool
+    pub separator_after: bool
+    pub on_select: Msg
+}
+
+priv fn draw_overlay_header<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    title: str,
+    pal: bloodstained_themes.Palette,
+    on_dismiss: Msg,
+) {
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Subheading),
+        ..ui.Style.plain()
+    })
+    let close_st = v.style(ui.Style {
+        pad: ui.Insets.zero(),
+        radius: bloodstained_themes.R_SM,
+        corners: ui.CornerShape.Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink_muted),
+        hover_color: .Some(pal.ink),
+        pressed_color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Subheading),
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("title", title, title_st)
+        v.button_box("close", "×", .Fixed { pt: 26.0 }, .Fixed { pt: 26.0 }, close_st, on_dismiss.clone())
+    }
+    v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+}
+
+/// Draws a centered modal dialog overlay with dimmed scrim, click-backdrop-to-dismiss,
+/// Escape shortcut dismissal, elevated modal surface, header with title & close button,
+/// and caller-supplied body content.
+pub fn draw_modal<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    width: f32,
+    pal: bloodstained_themes.Palette,
+    on_dismiss: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let host_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        ..ui.Style.plain()
+    })
+    let base_scrim = bloodstained_themes.modal_scrim_style(pal)
+    let scrim_st = v.style(ui.Style { overlay: false, blocks_input: false, ..base_scrim })
+    let card_st = v.style(bloodstained_themes.modal_surface_style(pal))
+    let card_w = std.f32.max(120.0, width)
+
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: host_st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, on_dismiss.clone())
+        v.rect("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+        v.on_click(on_dismiss.clone())
+
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: card_w }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+                draw_overlay_header(mut v, title, pal, on_dismiss.clone())
+                v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    body(mut v)
+                }
+            }
+        }
+    }
+}
+
+/// Draws a bottom or right-side slide-in sheet overlay with dimmed scrim and dismiss action.
+pub fn draw_sheet<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    side: SheetSide,
+    extent: f32,
+    pal: bloodstained_themes.Palette,
+    on_dismiss: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let host_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: true,
+        ..ui.Style.plain()
+    })
+    let base_scrim = bloodstained_themes.modal_scrim_style(pal)
+    let scrim_st = v.style(ui.Style { overlay: false, blocks_input: false, ..base_scrim })
+    let base_modal = bloodstained_themes.modal_surface_style(pal)
+    let size = std.f32.max(80.0, extent)
+
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: host_st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, on_dismiss.clone())
+        v.rect("scrim", ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+        v.on_click(on_dismiss.clone())
+
+        match side {
+            .Bottom => {
+                let sheet_st = v.style(ui.Style {
+                    radii: .Some(ui.CornerRadii {
+                        tl: bloodstained_themes.R_LG,
+                        tr: bloodstained_themes.R_LG,
+                        br: 0.0,
+                        bl: 0.0,
+                    }),
+                    ..base_modal
+                })
+                v.col("anchor", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                    v.col("sheet", ui.Box { w: .Fill, h: .Fixed { pt: size }, gap: 12.0, style: sheet_st }) { mut v =>
+                        draw_overlay_header(mut v, title, pal, on_dismiss.clone())
+                        v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                            body(mut v)
+                        }
+                    }
+                }
+            },
+            .Right => {
+                let sheet_st = v.style(ui.Style {
+                    radii: .Some(ui.CornerRadii {
+                        tl: bloodstained_themes.R_LG,
+                        tr: 0.0,
+                        br: 0.0,
+                        bl: bloodstained_themes.R_LG,
+                    }),
+                    ..base_modal
+                })
+                v.row("anchor", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End }) { mut v =>
+                    v.col("sheet", ui.Box { w: .Fixed { pt: size }, h: .Fill, gap: 12.0, style: sheet_st }) { mut v =>
+                        draw_overlay_header(mut v, title, pal, on_dismiss.clone())
+                        v.col("body", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                            body(mut v)
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Draws a floating elevated surface card suitable for popovers, hover cards, and popup menus.
+pub fn draw_popover_card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    pal: bloodstained_themes.Palette,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let card_st = v.style(bloodstained_themes.elevated_card_style(pal))
+    let w_sz: ui.Sizing = if width > 0.0 { .Fixed { pt: width } } else { .Hug }
+    v.col(key, ui.Box { w: w_sz, h: .Hug, gap: 4.0, style: card_st }) { mut v =>
+        body(mut v)
+    }
+}
+
+/// Draws a vertical popup menu list inside an elevated popover card with optional shortcuts,
+/// danger/disabled styling, and hairline separators.
+pub fn draw_popup_menu<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f32,
+    items: [MenuItemSpec<Msg>],
+    pal: bloodstained_themes.Palette,
+) {
+    let base_card = bloodstained_themes.elevated_card_style(pal)
+    let menu_st = v.style(ui.Style {
+        pad: ui.Insets.all(6.0),
+        ..base_card
+    })
+    let normal_btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        corners: ui.CornerShape.Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        text_align: .Some(.Left),
+        ..ui.Style.plain()
+    })
+    let danger_btn_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        corners: ui.CornerShape.Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.crimson_tint),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.crimson, 0.24)),
+        color: .Some(pal.crimson),
+        font: bloodstained_themes.font_for(.Sm),
+        text_align: .Some(.Left),
+        ..ui.Style.plain()
+    })
+    let disabled_row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        corners: ui.CornerShape.Rounded,
+        opacity: 0.45,
+        ..ui.Style.plain()
+    })
+    let disabled_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let keycap_st = v.style(bloodstained_themes.keycap_style(pal))
+    let sep_st = v.style(ui.Style {
+        bg: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let w_sz: ui.Sizing = if width > 0.0 { .Fixed { pt: width } } else { .Fixed { pt: 220.0 } }
+
+    v.col(key, ui.Box { w: w_sz, h: .Hug, gap: 2.0, style: menu_st }) { mut v =>
+        for item in items {
+            v.col(item.key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                if item.disabled {
+                    v.row("row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: disabled_row_st }) { mut v =>
+                        v.text("label", item.label, disabled_txt_st)
+                        if item.shortcut.len() > 0u64 {
+                            v.text("shortcut", item.shortcut, keycap_st)
+                        }
+                    }
+                } else {
+                    let btn_st = if item.danger { danger_btn_st } else { normal_btn_st }
+                    v.row("row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.button_box("btn", item.label, .Fill, .Hug, btn_st, item.on_select.clone())
+                        if item.shortcut.len() > 0u64 {
+                            v.text("shortcut", item.shortcut, keycap_st)
+                        }
+                    }
+                }
+                if item.separator_after {
+                    let sep_pad = ui.Insets.xy(4.0, 3.0)
+                    v.col("sep-wrap", ui.Box { w: .Fill, h: .Hug, pad: sep_pad }) { mut v =>
+                        v.rect("sep", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: sep_st })
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1737 @@
+/// Bloodstained Showcase: native pure-Blood gallery exercising all 9 Bloodstained packages.
+/// Supports interactive launch (`1280x840` window) and headless Retina2x PNG capture via:
+///   --scene <kit|pickers|studio|diagrams|i18n>
+///   --theme <opencode_dark|opencode_light|warm_paper|study_lamp>
+///   --snap <out.png>
+namespace bloodstained_showcase
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const WIN_W: f32 = 1280.0
+const WIN_H: f32 = 840.0
+
+const STUDIO_MD_SOURCE: str = """
+# Bloodstained Studio
+
+Pure-Blood UI with **zero FFI** and GPU rendering.
+
+- Declarative `ui.View<Msg>` layout slabs
+- Live `syntax` highlighting and `diff` views
+- Typeset `math.tex` and `mermaid` vectors
+
+```blood
+fn greet(name: str) -> str {
+    "Hello, $$name!"
+}
+```
+"""
+
+const STUDIO_CODE_SAMPLE: str = """
+namespace demo
+
+pub fn fib(n: u64) -> u64 {
+    if n <= 1u64 { return n }
+    fib(n - 1u64) + fib(n - 2u64)
+}
+
+pub fn badge(s: str) -> str {
+    "[$$s]"
+}
+"""
+
+const DIFF_OLD_SAMPLE: str = """
+pub fn render_title(s: str) -> str {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return "Untitled"
+    }
+    trimmed
+}
+"""
+
+const DIFF_NEW_SAMPLE: str = """
+pub fn render_title(s: str, fallback: str) -> str {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return fallback
+    }
+    let out = "★ "
+    out.push(trimmed)
+    out
+}
+"""
+
+const MERMAID_SAMPLE: str = """
+flowchart LR
+    A[State] --> B[View]
+    B --> C[Layout]
+    C --> D[Scene]
+    D --> E[Metal]
+"""
+
+// ---------------------------------------------------------------------------
+// Scene Tabs & Messages
+// ---------------------------------------------------------------------------
+
+/// Top-level gallery tabs shown in `bloodstained_shell.draw_ribbon_bar`.
+@derive(Copy, Eq, Hash, Show)
+pub enum ShowcaseTab {
+    Kit
+    Pickers
+    Studio
+    Diagrams
+    DevToolsI18n
+}
+
+pub fn ShowcaseTab.label(t: ShowcaseTab) -> str {
+    match t {
+        .Kit => "Kit",
+        .Pickers => "Pickers",
+        .Studio => "Studio",
+        .Diagrams => "Diagrams",
+        .DevToolsI18n => "DevTools & i18n",
+    }
+}
+
+pub fn ShowcaseTab.key(t: ShowcaseTab) -> str {
+    match t {
+        .Kit => "tab-kit",
+        .Pickers => "tab-pickers",
+        .Studio => "tab-studio",
+        .Diagrams => "tab-diagrams",
+        .DevToolsI18n => "tab-i18n",
+    }
+}
+
+pub fn ShowcaseTab.subtitle(t: ShowcaseTab) -> str {
+    match t {
+        .Kit => "Buttons, pills, callouts, icons, data table, tree, sortable list, rolling text & toasts",
+        .Pickers => "Color swatch picker, calendar date grid, range slider, combobox, wheel, keypad & time field",
+        .Studio => "Streaming Markdown, code editor, Unified/Split diff viewer, TeX math & ANSI compiler log",
+        .Diagrams => "Bar & line charts, Mermaid flowchart, node graph, dock group & multi-track timeline",
+        .DevToolsI18n => "CLDR i18n locales, Knuth-Plass justification, live KnobRegistry & PerfMonitor HUD",
+    }
+}
+
+@derive(Eq)
+pub enum ShowcaseMsg {
+    Noop
+    SelectTab { tab: ShowcaseTab }
+    CycleTheme
+    ToggleBand
+    ToggleKnobs
+    TogglePerf
+    ToggleModal
+    // Kit
+    KitBtn { tag: u8 }
+    KitSegment { idx: u8 }
+    KitRollDelta { delta: f32 }
+    KitProgressStep { delta: f32 }
+    KitTableSort { col: u64 }
+    KitTableSelect { row: u64 }
+    KitTreeToggle { id: u64 }
+    KitTreeSelect { id: u64 }
+    KitSortUp { idx: u64 }
+    KitSortDown { idx: u64 }
+    KitSortSelect { idx: u64 }
+    KitPushToast
+    KitDismissToast { id: u64 }
+    // Pickers
+    ColorChanged { hex: u32 }
+    DatePrevMonth
+    DateNextMonth
+    DateSelect { date: bloodstained_kit.CalendarDate }
+    RangeChanged { low: f32, high: f32 }
+    ComboQuery { q: str }
+    ComboToggle
+    ComboSelect { idx: u64 }
+    WheelPrev
+    WheelNext
+    PadKey { key: bloodstained_kit.NumPadKey }
+    TimeHourInc
+    TimeHourDec
+    TimeMinInc
+    TimeMinDec
+    TimeToggleAmPm
+    // Studio
+    StreamStep
+    StreamFinish
+    StreamReset
+    DiffModeSelect { split: bool }
+    // Diagrams
+    DockSelect { idx: u64 }
+    DockClose { idx: u64 }
+    DockToggleCollapse
+    // DevTools & i18n
+    LocaleSelect { idx: u8 }
+    PluralStep { delta: i64 }
+    JustifyWidthStep { delta: f32 }
+    KnobDec { id: str }
+    KnobInc { id: str }
+    KnobToggle { id: str }
+    KnobReset
+}
+
+// ---------------------------------------------------------------------------
+// Application State
+// ---------------------------------------------------------------------------
+
+pub struct ShowcaseState {
+    pub tab: ShowcaseTab
+    pub theme: bloodstained_themes.ThemeKind
+    pub snap_mode: bool
+    pub band_collapsed: bool
+    pub show_knobs: bool
+    pub show_perf: bool
+    pub show_modal: bool
+    // Kit state
+    pub last_action: str
+    pub kit_segment: u8
+    pub rolling_target: f32
+    pub progress: f32
+    pub table_state: bloodstained_headless.TableState
+    pub tree_state: bloodstained_headless.TreeState
+    pub sort_items: Vec<bloodstained_kit.SortableItem>
+    pub sort_selected: Option<u64>
+    pub toasts: Vec<bloodstained_kit.ToastItem>
+    pub next_toast_id: u64
+    // Pickers state
+    pub picked_hex: u32
+    pub view_year: i32
+    pub view_month: u8
+    pub selected_date: bloodstained_kit.CalendarDate
+    pub range_low: f32
+    pub range_high: f32
+    pub combo_state: bloodstained_headless.ComboboxState
+    pub combo_selected_id: str
+    pub wheel_idx: u64
+    pub pad_buffer: str
+    pub time_hour: u8
+    pub time_minute: u8
+    pub time_pm: bool
+    // Studio state
+    pub stream_state: bloodstained_studio.StreamRevealState
+    pub code_editor: bloodstained_edit.RichEditor
+    pub diff_split: bool
+    // Diagrams state
+    pub dock_active: u64
+    pub dock_collapsed: bool
+    // DevTools & i18n state
+    pub active_locale_idx: u8
+    pub plural_count: i64
+    pub justify_width: f32
+    pub knobs: bloodstained_devtools.KnobRegistry
+    pub perf: bloodstained_devtools.PerfMonitor
+}
+
+priv fn make_initial_sort_items() -> Vec<bloodstained_kit.SortableItem> {
+    let items: Vec<bloodstained_kit.SortableItem> = []
+    items.push(bloodstained_kit.SortableItem { id: 1u64, label: "bloodstained_themes", subtitle: "4 semantic palettes + Charter serif scale" })
+    items.push(bloodstained_kit.SortableItem { id: 2u64, label: "bloodstained_shell", subtitle: "Ribbon bar, sidebar, dock group & modals" })
+    items.push(bloodstained_kit.SortableItem { id: 3u64, label: "bloodstained_kit", subtitle: "Buttons, tables, pickers, icons & toasts" })
+    items.push(bloodstained_kit.SortableItem { id: 4u64, label: "bloodstained_studio", subtitle: "Markdown, code, diff, math & Mermaid" })
+    items
+}
+
+priv fn make_initial_code_editor() -> bloodstained_edit.RichEditor {
+    let ed = bloodstained_edit.RichEditor.from_text(STUDIO_CODE_SAMPLE.clone())
+    ed.add_fold(2u64, 5u64, false)
+    ed.add_caret(15u64)
+    ed
+}
+
+priv fn make_initial_knobs() -> bloodstained_devtools.KnobRegistry {
+    let reg = bloodstained_devtools.KnobRegistry.new()
+    reg.register_float("card_gap", "Card Gap (pt)", "Layout", 14.0, 6.0, 28.0, 2.0)
+    reg.register_int("grid_cols", "Preview Columns", "Layout", 3i64, 1i64, 4i64)
+    reg.register_bool("show_badges", "Show Status Pills", "Appearance", true)
+    reg.register_bool("show_ribbon_band", "Context Ribbon Band", "Appearance", true)
+    reg
+}
+
+priv fn make_initial_perf() -> bloodstained_devtools.PerfMonitor {
+    let m = bloodstained_devtools.PerfMonitor.new()
+    let samples: [f32; 12] = [16.2, 16.5, 15.9, 16.8, 17.1, 16.0, 16.3, 15.7, 16.6, 17.4, 16.1, 16.4]
+    for s in samples {
+        m.record_frame_ms(s)
+    }
+    m
+}
+
+pub fn initial_state(tab: ShowcaseTab, theme: bloodstained_themes.ThemeKind, snap_mode: bool) -> ShowcaseState {
+    let tree = bloodstained_headless.TreeState.new()
+    tree.expand(1u64)
+    tree.expand(2u64)
+    tree.select(.Some(21u64))
+
+    let tbl = bloodstained_headless.TableState.new(10u64)
+    tbl.toggle_sort(0u64)
+    tbl.select_row(.Some(1u64))
+
+    let combo = bloodstained_headless.ComboboxState.new()
+    combo.open_popup()
+
+    let md_words = bloodstained_studio.count_words(STUDIO_MD_SOURCE)
+    let stream = bloodstained_studio.StreamRevealState {
+        revealed_words: md_words,
+        accum_ms: 0.0,
+        words_per_sec: 24.0,
+        done: true,
+    }
+
+    let initial_toasts: Vec<bloodstained_kit.ToastItem> = []
+    if tab is .Kit && !snap_mode {
+        initial_toasts.push(bloodstained_kit.ToastItem {
+            id: 1u64,
+            kind: .Success,
+            title: "Bloodstained Ready",
+            message: "Pure-Blood gallery loaded with 0 FFI.",
+        })
+    }
+
+    ShowcaseState {
+        tab,
+        theme,
+        snap_mode,
+        band_collapsed: false,
+        show_knobs: false,
+        show_perf: false,
+        show_modal: false,
+        last_action: "Ready",
+        kit_segment: 0u8,
+        rolling_target: 128.0,
+        progress: 0.68,
+        table_state: tbl,
+        tree_state: tree,
+        sort_items: make_initial_sort_items(),
+        sort_selected: .Some(1u64),
+        toasts: initial_toasts,
+        next_toast_id: 2u64,
+        picked_hex: 0x1456F7u32,
+        view_year: 2026,
+        view_month: 12u8,
+        selected_date: bloodstained_kit.CalendarDate.new(2026, 12u8, 24u8),
+        range_low: 24.0,
+        range_high: 76.0,
+        combo_state: combo,
+        combo_selected_id: "charter",
+        wheel_idx: 2u64,
+        pad_buffer: "2026",
+        time_hour: 9u8,
+        time_minute: 42u8,
+        time_pm: true,
+        stream_state: stream,
+        code_editor: make_initial_code_editor(),
+        diff_split: true,
+        dock_active: 0u64,
+        dock_collapsed: false,
+        active_locale_idx: 0u8,
+        plural_count: 3i64,
+        justify_width: 310.0,
+        knobs: make_initial_knobs(),
+        perf: make_initial_perf(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State Update
+// ---------------------------------------------------------------------------
+
+priv fn swap_sort_items(mut items: Vec<bloodstained_kit.SortableItem>, a: u64, b: u64) {
+    if a >= items.len() || b >= items.len() || a == b { return }
+    let tmp = items[a].clone()
+    items[a] = items[b].clone()
+    items[b] = move tmp
+}
+
+pub fn update_state(mut s: ShowcaseState, move msg: ShowcaseMsg, mut _cmds: ui.Cmds<ShowcaseMsg>) {
+    match move msg {
+        .Noop => {},
+        .SelectTab { tab } => {
+            s.tab = tab
+            s.last_action = "Switched to ${tab.label()}"
+        },
+        .CycleTheme => {
+            s.theme = s.theme.next()
+            s.last_action = "Theme: ${s.theme.label()}"
+        },
+        .ToggleBand => {
+            s.band_collapsed = !s.band_collapsed
+            let _ = s.knobs.set_bool("show_ribbon_band", !s.band_collapsed)
+        },
+        .ToggleKnobs => {
+            s.show_knobs = !s.show_knobs
+        },
+        .TogglePerf => {
+            s.show_perf = !s.show_perf
+        },
+        .ToggleModal => {
+            s.show_modal = !s.show_modal
+        },
+        // Kit
+        .KitBtn { tag } => {
+            s.last_action = match tag {
+                0u8 => "Primary clicked",
+                1u8 => "Secondary clicked",
+                2u8 => "Quiet clicked",
+                3u8 => "Amber clicked",
+                4u8 => "Danger clicked",
+                _ => "Ghost clicked",
+            }
+        },
+        .KitSegment { idx } => {
+            s.kit_segment = idx
+            s.last_action = "Segment #${idx + 1u8}"
+        },
+        .KitRollDelta { delta } => {
+            s.rolling_target = std.f32.clamp(s.rolling_target + delta, 0.0, 9999.0)
+        },
+        .KitProgressStep { delta } => {
+            s.progress = std.f32.clamp(s.progress + delta, 0.0, 1.0)
+        },
+        .KitTableSort { col } => {
+            s.table_state.toggle_sort(col)
+        },
+        .KitTableSelect { row } => {
+            s.table_state.select_row(.Some(row))
+        },
+        .KitTreeToggle { id } => {
+            let _ = s.tree_state.toggle_expand(id)
+        },
+        .KitTreeSelect { id } => {
+            s.tree_state.select(.Some(id))
+        },
+        .KitSortUp { idx } => {
+            if idx > 0u64 {
+                swap_sort_items(mut s.sort_items, idx, idx - 1u64)
+                s.sort_selected = .Some(idx - 1u64)
+            }
+        },
+        .KitSortDown { idx } => {
+            if idx + 1u64 < s.sort_items.len() {
+                swap_sort_items(mut s.sort_items, idx, idx + 1u64)
+                s.sort_selected = .Some(idx + 1u64)
+            }
+        },
+        .KitSortSelect { idx } => {
+            s.sort_selected = .Some(idx)
+        },
+        .KitPushToast => {
+            let id = s.next_toast_id
+            s.next_toast_id = id + 1u64
+            let kind: bloodstained_kit.ToastKind = match id % 4u64 {
+                0u64 => .Info,
+                1u64 => .Success,
+                2u64 => .Warning,
+                _ => .Error,
+            }
+            let title = "Event #${id}"
+            let message = "Dispatched from Kit ribbon action."
+            if s.toasts.len() >= 3u64 {
+                let _ = s.toasts.drop_front(1u64)
+            }
+            s.toasts.push(bloodstained_kit.ToastItem { id, kind, title, message })
+        },
+        .KitDismissToast { id } => {
+            let kept: Vec<bloodstained_kit.ToastItem> = []
+            for t in s.toasts {
+                if t.id != id {
+                    kept.push(t.clone())
+                }
+            }
+            s.toasts = move kept
+        },
+        // Pickers
+        .ColorChanged { hex } => {
+            s.picked_hex = hex & 0xFFFFFFu32
+        },
+        .DatePrevMonth => {
+            let (ny, nm) = bloodstained_kit.prev_calendar_month(s.view_year, s.view_month)
+            s.view_year = ny
+            s.view_month = nm
+        },
+        .DateNextMonth => {
+            let (ny, nm) = bloodstained_kit.next_calendar_month(s.view_year, s.view_month)
+            s.view_year = ny
+            s.view_month = nm
+        },
+        .DateSelect { date } => {
+            s.selected_date = date
+        },
+        .RangeChanged { low, high } => {
+            s.range_low = low
+            s.range_high = high
+        },
+        .ComboQuery { q } => {
+            s.combo_state.set_query(move q)
+        },
+        .ComboToggle => {
+            if s.combo_state.open {
+                s.combo_state.close_popup()
+            } else {
+                s.combo_state.open_popup()
+            }
+        },
+        .ComboSelect { idx } => {
+            let ids: [str; 5] = ["charter", "georgia", "inter", "ibm-plex", "sf-mono"]
+            if idx < 5u64 {
+                s.combo_selected_id = ids[idx].clone()
+            }
+            s.combo_state.close_popup()
+        },
+        .WheelPrev => {
+            if s.wheel_idx == 0u64 {
+                s.wheel_idx = 4u64
+            } else {
+                s.wheel_idx = s.wheel_idx - 1u64
+            }
+        },
+        .WheelNext => {
+            s.wheel_idx = (s.wheel_idx + 1u64) % 5u64
+        },
+        .PadKey { key } => {
+            match key {
+                .Digit { value } => {
+                    if s.pad_buffer.len() < 12u64 {
+                        s.pad_buffer.push("${value}")
+                    }
+                },
+                .Dot => {
+                    if !s.pad_buffer.contains(".") && s.pad_buffer.len() < 12u64 {
+                        s.pad_buffer.push(".")
+                    }
+                },
+                .Backspace => {
+                    if s.pad_buffer.len() > 0u64 {
+                        let new_len = s.pad_buffer.len() - 1u64
+                        let buf = std.bytes.Bytes.with_capacity(new_len)
+                        for i in 0u64..new_len {
+                            buf.push_byte(s.pad_buffer.byte(i))
+                        }
+                        s.pad_buffer = try { buf.to_str()? } catch { std.Malformed { .. } => "" }
+                    }
+                },
+                .Clear => {
+                    s.pad_buffer = ""
+                },
+                .Confirm => {
+                    s.last_action = "Entered: ${s.pad_buffer}"
+                },
+            }
+        },
+        .TimeHourInc => {
+            s.time_hour = if s.time_hour >= 12u8 { 1u8 } else { s.time_hour + 1u8 }
+        },
+        .TimeHourDec => {
+            s.time_hour = if s.time_hour <= 1u8 { 12u8 } else { s.time_hour - 1u8 }
+        },
+        .TimeMinInc => {
+            s.time_minute = (s.time_minute + 1u8) % 60u8
+        },
+        .TimeMinDec => {
+            s.time_minute = if s.time_minute == 0u8 { 59u8 } else { s.time_minute - 1u8 }
+        },
+        .TimeToggleAmPm => {
+            s.time_pm = !s.time_pm
+        },
+        // Studio
+        .StreamStep => {
+            let total = bloodstained_studio.count_words(STUDIO_MD_SOURCE)
+            s.stream_state.advance(220.0, total)
+        },
+        .StreamFinish => {
+            let total = bloodstained_studio.count_words(STUDIO_MD_SOURCE)
+            s.stream_state.finish(total)
+        },
+        .StreamReset => {
+            s.stream_state.reset()
+            let total = bloodstained_studio.count_words(STUDIO_MD_SOURCE)
+            s.stream_state.advance(250.0, total)
+        },
+        .DiffModeSelect { split } => {
+            s.diff_split = split
+        },
+        // Diagrams
+        .DockSelect { idx } => {
+            s.dock_active = idx
+        },
+        .DockClose { idx } => {
+            let _ = idx
+            s.last_action = "Dock close requested"
+        },
+        .DockToggleCollapse => {
+            s.dock_collapsed = !s.dock_collapsed
+        },
+        // DevTools & i18n
+        .LocaleSelect { idx } => {
+            s.active_locale_idx = idx
+        },
+        .PluralStep { delta } => {
+            let next = s.plural_count + delta
+            s.plural_count = if next < 0i64 { 0i64 } else if next > 125i64 { 125i64 } else { next }
+        },
+        .JustifyWidthStep { delta } => {
+            s.justify_width = std.f32.clamp(s.justify_width + delta, 190.0, 440.0)
+        },
+        .KnobDec { id } => {
+            let _ = s.knobs.step_down(id)
+        },
+        .KnobInc { id } => {
+            let _ = s.knobs.step_up(id)
+        },
+        .KnobToggle { id } => {
+            let _ = s.knobs.toggle(id)
+            if id == "show_ribbon_band" {
+                let show_band = s.knobs.get_bool("show_ribbon_band") ?? true
+                s.band_collapsed = !show_band
+            }
+        },
+        .KnobReset => {
+            s.knobs.reset_all()
+            s.band_collapsed = false
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Drawing Helpers
+// ---------------------------------------------------------------------------
+
+priv fn section_card<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    badge: str,
+    pal: bloodstained_themes.Palette,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let card_st = v.style(bloodstained_themes.card_style(pal))
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            v.text("title", title, title_st)
+            if !badge.is_empty() {
+                bloodstained_kit.draw_pill(
+                    mut v,
+                    "badge",
+                    badge,
+                    pal.elevated,
+                    pal.ink_muted,
+                    pal.rule_subtle,
+                )
+            }
+        }
+        bloodstained_kit.draw_divider(mut v, "rule", pal)
+        body(mut v)
+    }
+}
+
+priv fn draw_toolbar_toggle<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    active: bool,
+    pal: bloodstained_themes.Palette,
+    move msg: Msg,
+) {
+    let kind: bloodstained_themes.BtnKind = if active { .Secondary } else { .Quiet }
+    bloodstained_kit.draw_btn(mut v, key, label, kind, pal, move msg)
+}
+
+// ---------------------------------------------------------------------------
+// Tab 1: Kit
+// ---------------------------------------------------------------------------
+
+priv fn draw_icons_roll_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    v.row("icon-row", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-0", bloodstained_kit.ICON_SEARCH, 20.0, pal.ink)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-1", bloodstained_kit.ICON_SIDEBAR, 20.0, pal.ink)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-2", bloodstained_kit.ICON_PLAY, 20.0, pal.accent)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-3", bloodstained_kit.ICON_PAUSE, 20.0, pal.amber)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-4", bloodstained_kit.ICON_SPARKLES, 20.0, pal.accent)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-5", bloodstained_kit.ICON_SUN, 20.0, pal.amber)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-6", bloodstained_kit.ICON_MOON, 20.0, pal.blue)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-7", bloodstained_kit.ICON_BOOKMARK, 20.0, pal.ink)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-8", bloodstained_kit.ICON_CHECK, 20.0, pal.accent)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-9", bloodstained_kit.ICON_SETTINGS, 20.0, pal.ink_muted)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-10", bloodstained_kit.ICON_EYE, 20.0, pal.blue)
+        bloodstained_kit.draw_svg_icon_canvas(mut v, "ic-11", bloodstained_kit.ICON_TRASH, 20.0, pal.crimson)
+    }
+    bloodstained_kit.draw_divider(mut v, "ic-rule", pal)
+    v.row("roll-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        bloodstained_kit.draw_rolling_text(mut v, "roll-val", s.rolling_target, 0u8, "$", " pts", pal)
+        v.row("roll-btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            bloodstained_kit.draw_btn(mut v, "r-m", "-16", .Quiet, pal, .KitRollDelta { delta: -16.0 })
+            bloodstained_kit.draw_btn(mut v, "r-p", "+16", .Secondary, pal, .KitRollDelta { delta: 16.0 })
+            bloodstained_kit.draw_btn(mut v, "r-t", "Push Toast", .Amber, pal, .KitPushToast)
+        }
+    }
+}
+
+priv fn draw_feedback_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    bloodstained_kit.draw_callout(mut v, "co-info", .Info, "Vector First", "Crisp rounded squircles and canvas strokes with zero bitmap blur.", pal)
+    bloodstained_kit.draw_callout(mut v, "co-amb", .Amber, "Motion Budget", "Reduced & Instant modes settle spring counters immediately.", pal)
+    v.row("prog-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        bloodstained_kit.draw_progress_bar(mut v, "prog-main", s.progress, 260.0, 10.0, pal.accent, pal)
+        v.row("prog-btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let pct = (s.progress * 100.0 + 0.5).to_i32()
+            v.text("pct", "${pct}%", muted_st)
+            bloodstained_kit.draw_btn(mut v, "p-dec", "-10%", .Quiet, pal, .KitProgressStep { delta: -0.1 })
+            bloodstained_kit.draw_btn(mut v, "p-inc", "+10%", .Quiet, pal, .KitProgressStep { delta: 0.1 })
+        }
+    }
+    bloodstained_kit.draw_progress_bar(mut v, "prog-amb", 0.42, 460.0, 6.0, pal.amber, pal)
+}
+
+priv fn draw_buttons_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette, show_pills: bool) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    v.row("btns-row1", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        bloodstained_kit.draw_btn(mut v, "b-pri", "Primary", .Primary, pal, .KitBtn { tag: 0u8 })
+        bloodstained_kit.draw_btn(mut v, "b-sec", "Secondary", .Secondary, pal, .KitBtn { tag: 1u8 })
+        bloodstained_kit.draw_btn(mut v, "b-qui", "Quiet", .Quiet, pal, .KitBtn { tag: 2u8 })
+        bloodstained_kit.draw_btn(mut v, "b-amb", "Amber", .Amber, pal, .KitBtn { tag: 3u8 })
+        bloodstained_kit.draw_btn(mut v, "b-dng", "Danger", .Danger, pal, .KitBtn { tag: 4u8 })
+        bloodstained_kit.draw_btn(mut v, "b-gho", "Ghost", .Ghost, pal, .KitBtn { tag: 5u8 })
+    }
+    let segs: Vec<bloodstained_kit.SegmentOption<ShowcaseMsg>> = []
+    segs.push(bloodstained_kit.SegmentOption { key: "seg-0", label: "Overview", active: s.kit_segment == 0u8, on_select: .KitSegment { idx: 0u8 } })
+    segs.push(bloodstained_kit.SegmentOption { key: "seg-1", label: "Tokens", active: s.kit_segment == 1u8, on_select: .KitSegment { idx: 1u8 } })
+    segs.push(bloodstained_kit.SegmentOption { key: "seg-2", label: "Motion", active: s.kit_segment == 2u8, on_select: .KitSegment { idx: 2u8 } })
+    v.row("seg-row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        bloodstained_kit.draw_segmented_control(mut v, "kit-seg", segs.view_of(), pal)
+        v.text("last-act", s.last_action, muted_st)
+    }
+    if show_pills {
+        v.row("pills-row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            bloodstained_kit.draw_pill(mut v, "p-acc", "Pure Blood", pal.accent_tint, pal.accent, bloodstained_themes.with_alpha(pal.accent, 0.35))
+            bloodstained_kit.draw_pill(mut v, "p-blu", "Retina 2x", pal.blue_tint, pal.blue, bloodstained_themes.with_alpha(pal.blue, 0.35))
+            bloodstained_kit.draw_pill(mut v, "p-amb", "Pre-Alpha", pal.amber_tint, pal.amber, bloodstained_themes.with_alpha(pal.amber, 0.35))
+            bloodstained_kit.draw_pill(mut v, "p-crm", "Zero FFI", pal.crimson_tint, pal.crimson, bloodstained_themes.with_alpha(pal.crimson, 0.35))
+            bloodstained_kit.draw_keycap(mut v, "k-cmd", "⌘K", pal)
+        }
+    }
+}
+
+priv fn draw_table_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let cols: Vec<bloodstained_kit.TableColumn> = []
+    cols.push(bloodstained_kit.TableColumn { key: "pkg", title: "Package", width: 170.0, align_right: false, sortable: true })
+    cols.push(bloodstained_kit.TableColumn { key: "layer", title: "Layer", width: 100.0, align_right: false, sortable: true })
+    cols.push(bloodstained_kit.TableColumn { key: "ffi", title: "FFI", width: 0.0, align_right: true, sortable: false })
+
+    let r0: Vec<str> = ["bloodstained_themes", "Tokens", "0"]
+    let r1: Vec<str> = ["bloodstained_shell", "Chrome", "0"]
+    let r2: Vec<str> = ["bloodstained_kit", "Widgets", "0"]
+    let r3: Vec<str> = ["bloodstained_studio", "Media", "0"]
+    let rows: Vec<Vec<str>> = []
+    rows.push(move r0)
+    rows.push(move r1)
+    rows.push(move r2)
+    rows.push(move r3)
+
+    bloodstained_kit.draw_data_table(
+        mut v,
+        "pkg-table",
+        cols.view_of(),
+        rows.view_of(),
+        s.table_state,
+        pal,
+        "No packages",
+        { col => .KitTableSort { col } },
+        { row => .KitTableSelect { row } },
+    )
+}
+
+priv fn draw_tree_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let items: Vec<bloodstained_kit.TreeItem> = []
+    items.push(bloodstained_kit.TreeItem { id: 1u64, depth: 0u64, label: "bloodrune/", has_children: true, badge: "workspace" })
+    if s.tree_state.is_expanded(1u64) {
+        items.push(bloodstained_kit.TreeItem { id: 2u64, depth: 1u64, label: "pkg/", has_children: true, badge: "10" })
+        if s.tree_state.is_expanded(2u64) {
+            items.push(bloodstained_kit.TreeItem { id: 21u64, depth: 2u64, label: "kit/", has_children: false, badge: "widgets" })
+            items.push(bloodstained_kit.TreeItem { id: 22u64, depth: 2u64, label: "studio/", has_children: false, badge: "charts" })
+            items.push(bloodstained_kit.TreeItem { id: 23u64, depth: 2u64, label: "showcase/", has_children: false, badge: "app" })
+        }
+        items.push(bloodstained_kit.TreeItem { id: 3u64, depth: 1u64, label: "workspace.blood", has_children: false, badge: "" })
+    }
+    bloodstained_kit.draw_tree(
+        mut v,
+        "pkg-tree",
+        items.view_of(),
+        s.tree_state,
+        pal,
+        { id => .KitTreeToggle { id } },
+        { id => .KitTreeSelect { id } },
+    )
+}
+
+priv fn draw_kit_tab(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let show_pills = s.knobs.get_bool("show_badges") ?? true
+    let gap_pt = s.knobs.get_float("card_gap") ?? 14.0
+
+    v.row("kit-grid", ui.Box { w: .Fill, h: .Hug, gap: gap_pt, align: .Start }) { mut v =>
+        // Left column: controls, pills, callouts, progress, icons, rolling counter
+        v.col("kit-left", ui.Box { w: .Fill, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "buttons-card", "Buttons & Segmented Control", if show_pills { "6 BtnKinds" } else { "" }, pal) { mut v =>
+                draw_buttons_card_body(s, mut v, pal, show_pills)
+            }
+
+            section_card(mut v, "feedback-card", "Callouts & Progress", if show_pills { "Semantic" } else { "" }, pal) { mut v =>
+                draw_feedback_card_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "icons-roll-card", "SVG Vector Icons & Rolling Counter", if show_pills { "24x24 Canvas" } else { "" }, pal) { mut v =>
+                draw_icons_roll_body(s, mut v, pal)
+            }
+        }
+
+        // Right column: data table, tree view, sortable list
+        v.col("kit-right", ui.Box { w: .Fill, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "table-card", "Data Table", if show_pills { "Sortable" } else { "" }, pal) { mut v =>
+                draw_table_card_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "tree-card", "Hierarchy Tree", if show_pills { "TreeState" } else { "" }, pal) { mut v =>
+                draw_tree_card_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "sort-card", "Sortable Stack", if show_pills { "Reorderable" } else { "" }, pal) { mut v =>
+                bloodstained_kit.draw_sortable_list(
+                    mut v,
+                    "sort-list",
+                    s.sort_items.view_of(),
+                    s.sort_selected,
+                    pal,
+                    { idx => .KitSortUp { idx } },
+                    { idx => .KitSortDown { idx } },
+                    { idx => .KitSortSelect { idx } },
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tab 2: Pickers
+// ---------------------------------------------------------------------------
+
+priv fn draw_pad_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let mono_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoLg),
+        ..ui.Style.plain()
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let readout_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 8.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    v.col("pad-wrap", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("pad-readout", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, style: readout_st }) { mut v =>
+            v.text("lbl", "Input", muted_st)
+            let shown = if s.pad_buffer.is_empty() { "—" } else { s.pad_buffer }
+            v.text("val", shown, mono_st)
+        }
+        bloodstained_kit.draw_number_pad(
+            mut v,
+            "numpad",
+            true,
+            "Enter",
+            pal,
+            { k => .PadKey { key: k } },
+        )
+    }
+}
+
+priv fn draw_wheel_time_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    v.row("wt-row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        let palettes: Vec<str> = ["OpenCode Dark", "OpenCode Light", "Warm Paper", "Study Lamp", "Editorial"]
+        bloodstained_kit.draw_wheel_picker(
+            mut v,
+            "wheel",
+            "Palette",
+            palettes.view_of(),
+            s.wheel_idx,
+            true,
+            pal,
+            .WheelPrev,
+            .WheelNext,
+        )
+        bloodstained_kit.draw_time_field(
+            mut v,
+            "time",
+            "Alarm Time",
+            s.time_hour,
+            s.time_minute,
+            false,
+            s.time_pm,
+            pal,
+            .TimeHourInc,
+            .TimeHourDec,
+            .TimeMinInc,
+            .TimeMinDec,
+            .TimeToggleAmPm,
+        )
+    }
+}
+
+priv fn draw_pickers_tab(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let gap_pt = s.knobs.get_float("card_gap") ?? 14.0
+    let show_pills = s.knobs.get_bool("show_badges") ?? true
+    let mono_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoLg),
+        ..ui.Style.plain()
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+
+    v.row("pickers-grid", ui.Box { w: .Fill, h: .Hug, gap: gap_pt, align: .Start }) { mut v =>
+        // Col 1: ColorPicker + RangeSlider
+        v.col("pk-col1", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "color-card", "Color Picker", if show_pills { "RGB + Swatches" } else { "" }, pal) { mut v =>
+                let swatches: Vec<bloodstained_kit.ColorSwatch> = []
+                swatches.push(bloodstained_kit.ColorSwatch { label: "OpenCode Blue", hex: 0x1456F7u32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Study Emerald", hex: 0x43A377u32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Forest Accent", hex: 0x1F5E43u32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Amber Gold", hex: 0xFFB224u32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Warm Ochre", hex: 0xB87A1Eu32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Crimson Alert", hex: 0xE5484Du32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Paper Slate", hex: 0x2D5F8Au32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Ink Dark", hex: 0x1E1D1Bu32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Muted Stone", hex: 0x645E55u32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Violet Dusk", hex: 0x7C5CFAu32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Teal Lagoon", hex: 0x0E7490u32 })
+                swatches.push(bloodstained_kit.ColorSwatch { label: "Coral", hex: 0xE05E50u32 })
+                bloodstained_kit.draw_color_picker(
+                    mut v,
+                    "color-picker",
+                    s.picked_hex,
+                    swatches.view_of(),
+                    pal,
+                    { hex => .ColorChanged { hex } },
+                )
+            }
+
+            section_card(mut v, "range-card", "Dual Range Slider", if show_pills { "0–100" } else { "" }, pal) { mut v =>
+                bloodstained_kit.draw_range_slider(
+                    mut v,
+                    "range-slider",
+                    "Target Frame Budget (ms)",
+                    s.range_low,
+                    s.range_high,
+                    0.0,
+                    100.0,
+                    4.0,
+                    pal,
+                    { lo, hi => .RangeChanged { low: lo, high: hi } },
+                )
+            }
+        }
+
+        // Col 2: DatePicker + Combobox
+        v.col("pk-col2", ui.Box { w: .Fill, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "date-card", "Date Picker", "${s.selected_date.year}-${bloodstained_kit.fmt_two_digits(s.selected_date.month.to_u32())}-${bloodstained_kit.fmt_two_digits(s.selected_date.day.to_u32())}", pal) { mut v =>
+                bloodstained_kit.draw_date_picker(
+                    mut v,
+                    "date-picker",
+                    s.view_year,
+                    s.view_month,
+                    s.selected_date,
+                    pal,
+                    .DatePrevMonth,
+                    .DateNextMonth,
+                    { d => .DateSelect { date: d } },
+                )
+            }
+
+            section_card(mut v, "combo-card", "Filterable Combobox", if show_pills { "ComboboxState" } else { "" }, pal) { mut v =>
+                let opts: Vec<bloodstained_kit.ComboboxOption> = []
+                opts.push(bloodstained_kit.ComboboxOption { id: "charter", label: "Charter Serif", detail: "Editorial body & headings" })
+                opts.push(bloodstained_kit.ComboboxOption { id: "georgia", label: "Georgia Serif", detail: "Cross-platform editorial fallback" })
+                opts.push(bloodstained_kit.ComboboxOption { id: "inter", label: "System Sans", detail: "Crisp UI chrome labels" })
+                opts.push(bloodstained_kit.ComboboxOption { id: "ibm-plex", label: "Tabular Mono", detail: "Aligned numeric readouts" })
+                opts.push(bloodstained_kit.ComboboxOption { id: "sf-mono", label: "Code Mono", detail: "Editor & ANSI log runs" })
+                bloodstained_kit.draw_combobox(
+                    mut v,
+                    "font-combo",
+                    "Search typefaces...",
+                    s.combo_state,
+                    opts.view_of(),
+                    s.combo_selected_id,
+                    pal,
+                    { move q => .ComboQuery { q } },
+                    .ComboToggle,
+                    { idx => .ComboSelect { idx } },
+                )
+            }
+        }
+
+        // Col 3: Wheel Picker + Time Field + Number Pad
+        v.col("pk-col3", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "wheel-time-card", "Wheel & Time Field", if show_pills { "Steppers" } else { "" }, pal) { mut v =>
+                draw_wheel_time_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "pad-card", "Number Pad", if show_pills { "3x4 Keypad" } else { "" }, pal) { mut v =>
+                draw_pad_card_body(s, mut v, pal)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tab 3: Studio
+// ---------------------------------------------------------------------------
+
+priv fn draw_diff_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let modes: Vec<bloodstained_kit.SegmentOption<ShowcaseMsg>> = []
+    modes.push(bloodstained_kit.SegmentOption { key: "d-uni", label: "Unified", active: !s.diff_split, on_select: .DiffModeSelect { split: false } })
+    modes.push(bloodstained_kit.SegmentOption { key: "d-spl", label: "Split", active: s.diff_split, on_select: .DiffModeSelect { split: true } })
+    v.row("diff-toolbar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        bloodstained_kit.draw_segmented_control(mut v, "diff-mode", modes.view_of(), pal)
+        v.text("file", "title.blood", muted_st)
+    }
+    let dm: bloodstained_studio.DiffMode = if s.diff_split { .Split } else { .Unified }
+    bloodstained_studio.draw_diff_viewer(
+        mut v,
+        "diff-view",
+        DIFF_OLD_SAMPLE,
+        DIFF_NEW_SAMPLE,
+        dm,
+        pal,
+    )
+}
+
+priv fn draw_math_card_body(mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    bloodstained_studio.draw_math_display(
+        mut v,
+        "math-quad",
+        "\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+        pal,
+    )
+    v.row("math-inline-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("lbl", "Quadratic Formula · Inline:", muted_st)
+        bloodstained_studio.draw_math_inline(mut v, "math-emc", "E = mc^2", pal)
+    }
+}
+
+priv fn draw_md_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    bloodstained_studio.draw_streaming_markdown(
+        mut v,
+        "streaming-md",
+        STUDIO_MD_SOURCE,
+        s.stream_state,
+        pal,
+    )
+    v.row("md-controls", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+            bloodstained_kit.draw_btn(mut v, "st-rst", "Replay", .Quiet, pal, .StreamReset)
+            bloodstained_kit.draw_btn(mut v, "st-stp", "Step", .Secondary, pal, .StreamStep)
+            bloodstained_kit.draw_btn(mut v, "st-fin", "Finish", .Primary, pal, .StreamFinish)
+        }
+        let status_txt = if s.stream_state.done { "DONE" } else { "STREAMING" }
+        v.text("st-lbl", status_txt, muted_st)
+    }
+}
+
+priv fn draw_studio_tab(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let gap_pt = s.knobs.get_float("card_gap") ?? 14.0
+    let show_pills = s.knobs.get_bool("show_badges") ?? true
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+
+    v.row("studio-grid", ui.Box { w: .Fill, h: .Hug, gap: gap_pt, align: .Start }) { mut v =>
+        // Left: Streaming Markdown + TeX Math + ANSI Log
+        v.col("st-left", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "md-card", "Streaming Markdown", "${s.stream_state.revealed_words}/${bloodstained_studio.count_words(STUDIO_MD_SOURCE)} words", pal) { mut v =>
+                draw_md_card_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "math-card", "TeX Math Typesetting", if show_pills { "math.tex" } else { "" }, pal) { mut v =>
+                draw_math_card_body(mut v, pal)
+            }
+
+            section_card(mut v, "ansi-card", "ANSI Compiler Log", if show_pills { "SGR Color" } else { "" }, pal) { mut v =>
+                let esc = "\u{001B}"
+                let log_lines: Vec<str> = []
+                log_lines.push("${esc}[1;36m[check]${esc}[0m verifying 10 workspace packages (0 FFI)")
+                log_lines.push("${esc}[32m  ✓ bloodstained_themes${esc}[0m  0 errors  ${esc}[2m12ms${esc}[0m")
+                log_lines.push("${esc}[32m  ✓ bloodstained_kit${esc}[0m     0 errors  ${esc}[2m48ms${esc}[0m")
+                log_lines.push("${esc}[33m  ! note:${esc}[0m Charter serif on FACE_USER")
+                log_lines.push("${esc}[1;32mPASSED${esc}[0m 100% headless layout checks")
+                bloodstained_studio.draw_ansi_log(mut v, "ansi-log", log_lines.view_of(), pal)
+            }
+        }
+
+        // Right: Code Editor + Diff Viewer
+        v.col("st-right", ui.Box { w: .Fill, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "code-card", "Code Editor (RichEditor)", if show_pills { "Blood" } else { "" }, pal) { mut v =>
+                bloodstained_studio.draw_code_editor(
+                    mut v,
+                    "code-ed",
+                    s.code_editor,
+                    "blood",
+                    pal,
+                )
+            }
+
+            section_card(mut v, "diff-card", "Diff Viewer", if s.diff_split { "Split" } else { "Unified" }, pal) { mut v =>
+                draw_diff_card_body(s, mut v, pal)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tab 4: Diagrams
+// ---------------------------------------------------------------------------
+
+priv fn draw_dock_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    if s.dock_active == 0u64 {
+        let t0_clips: Vec<bloodstained_studio.TimelineClip> = []
+        t0_clips.push(bloodstained_studio.TimelineClip.new(1u64, "Parse", 0.2, 1.8, pal.blue, false))
+        t0_clips.push(bloodstained_studio.TimelineClip.new(2u64, "Layout", 2.4, 3.0, pal.accent, true))
+        t0_clips.push(bloodstained_studio.TimelineClip.new(3u64, "Present", 5.8, 2.2, pal.amber, false))
+
+        let t1_clips: Vec<bloodstained_studio.TimelineClip> = []
+        t1_clips.push(bloodstained_studio.TimelineClip.new(4u64, "Fonts", 0.4, 2.1, pal.crimson, false))
+        t1_clips.push(bloodstained_studio.TimelineClip.new(5u64, "Sprites", 3.2, 2.8, pal.blue, false))
+
+        let tracks: Vec<bloodstained_studio.TimelineTrack> = []
+        tracks.push(bloodstained_studio.TimelineTrack.new("UI Thread", move t0_clips))
+        tracks.push(bloodstained_studio.TimelineTrack.new("GPU Metal", move t1_clips))
+
+        v.col("tl-pad", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(10.0) }) { mut v =>
+            bloodstained_studio.draw_timeline(mut v, "diag-timeline", tracks.view_of(), 10.0, 4.2, pal)
+        }
+    } else {
+        v.row("hv-pad", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0), gap: 14.0 }) { mut v =>
+            bloodstained_shell.draw_hover_card(
+                mut v,
+                "sample-hover-card",
+                "draw_hover_card",
+                "bloodstained_shell · Elevated surface",
+                320.0,
+                pal,
+            ) { mut v =>
+                v.text("hv-body", "Floating preview card anchored inside a docked pane group.", muted_st)
+            }
+        }
+    }
+}
+
+priv fn draw_diagrams_tab(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let gap_pt = s.knobs.get_float("card_gap") ?? 14.0
+    let show_pills = s.knobs.get_bool("show_badges") ?? true
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+
+    v.col("diag-root", ui.Box { w: .Fill, h: .Hug, gap: gap_pt }) { mut v =>
+        // Top row: Bar Chart + Line Chart
+        v.row("charts-row", ui.Box { w: .Fill, h: .Hug, gap: gap_pt, align: .Start }) { mut v =>
+            section_card(mut v, "bar-card", "Bar Chart — Frame Budget Breakdown", if show_pills { "ms" } else { "" }, pal) { mut v =>
+                let cats: Vec<str> = ["Core", "Kit", "Edit", "Studio", "Shell"]
+                let layout_vals: Vec<f32> = [1.4, 3.8, 2.1, 4.9, 1.9]
+                let paint_vals: Vec<f32> = [0.8, 2.6, 1.5, 5.4, 1.2]
+                let series: Vec<bloodstained_studio.ChartSeries> = []
+                series.push(bloodstained_studio.ChartSeries.new("Layout", move layout_vals, pal.accent))
+                series.push(bloodstained_studio.ChartSeries.new("Paint", move paint_vals, pal.amber))
+                bloodstained_studio.draw_bar_chart(mut v, "bar-chart", series.view_of(), cats.view_of(), 540.0, 170.0, pal)
+            }
+
+            section_card(mut v, "line-card", "Line Chart — Throughput Trend", if show_pills { "60 FPS" } else { "" }, pal) { mut v =>
+                let cats: Vec<str> = ["T1", "T2", "T3", "T4", "T5", "T6"]
+                let fps_vals: Vec<f32> = [58.0, 60.0, 59.5, 60.0, 61.0, 60.0]
+                let gpu_vals: Vec<f32> = [38.0, 42.0, 41.0, 44.0, 40.0, 39.0]
+                let series: Vec<bloodstained_studio.ChartSeries> = []
+                series.push(bloodstained_studio.ChartSeries.new("FPS", move fps_vals, pal.accent))
+                series.push(bloodstained_studio.ChartSeries.new("GPU %", move gpu_vals, pal.blue))
+                bloodstained_studio.draw_line_chart(mut v, "line-chart", series.view_of(), cats.view_of(), 540.0, 170.0, pal)
+            }
+        }
+
+        // Middle row: Mermaid Card + Node Graph
+        v.row("graph-row", ui.Box { w: .Fill, h: .Hug, gap: gap_pt, align: .Start }) { mut v =>
+            v.col("mermaid-wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                bloodstained_studio.draw_mermaid_card(
+                    mut v,
+                    "mermaid-card",
+                    "Mermaid Flowchart — Render Pipeline",
+                    MERMAID_SAMPLE,
+                    pal,
+                )
+            }
+
+            section_card(mut v, "ng-card", "Node Graph — Reactive Flow", if show_pills { "Bezier" } else { "" }, pal) { mut v =>
+                let nodes: Vec<bloodstained_studio.GraphNode> = []
+                nodes.push(bloodstained_studio.GraphNode.new(1u64, "Input", 24.0, 30.0, 112.0, 46.0, pal.blue, false))
+                nodes.push(bloodstained_studio.GraphNode.new(2u64, "Update", 190.0, 30.0, 112.0, 46.0, pal.accent, true))
+                nodes.push(bloodstained_studio.GraphNode.new(3u64, "Theme", 190.0, 102.0, 112.0, 46.0, pal.amber, false))
+                nodes.push(bloodstained_studio.GraphNode.new(4u64, "Scene", 364.0, 66.0, 118.0, 46.0, pal.crimson, false))
+
+                let edges: Vec<bloodstained_studio.GraphEdge> = []
+                edges.push(bloodstained_studio.GraphEdge.new(1u64, 2u64, pal.blue))
+                edges.push(bloodstained_studio.GraphEdge.new(2u64, 4u64, pal.accent))
+                edges.push(bloodstained_studio.GraphEdge.new(3u64, 4u64, pal.amber))
+
+                bloodstained_studio.draw_node_graph(
+                    mut v,
+                    "node-graph",
+                    ui.Size { w: 540.0, h: 168.0 },
+                    nodes.view_of(),
+                    edges.view_of(),
+                    pal,
+                )
+            }
+        }
+
+        // Bottom: Dock Group wrapping Timeline
+        let panes: Vec<bloodstained_shell.DockPaneSpec<ShowcaseMsg>> = []
+        panes.push(bloodstained_shell.DockPaneSpec { id: "dock-tl", title: "Timeline", closable: false })
+        panes.push(bloodstained_shell.DockPaneSpec { id: "dock-hv", title: "Hover Card", closable: false })
+
+        let dock_h: f32 = if s.dock_collapsed { 36.0 } else { 196.0 }
+        v.col("dock-wrap", ui.Box { w: .Fill, h: .Fixed { pt: dock_h } }) { mut v =>
+            bloodstained_shell.draw_dock_group(
+                mut v,
+                "diag-dock",
+                panes.view_of(),
+                s.dock_active,
+                s.dock_collapsed,
+                pal,
+                { idx => .DockSelect { idx } },
+                { idx => .DockClose { idx } },
+                .DockToggleCollapse,
+            ) { mut v => draw_dock_body(s, mut v, pal) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tab 5: DevTools & i18n
+// ---------------------------------------------------------------------------
+
+priv fn draw_justify_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let mono_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let serif_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SerifBody),
+        ..ui.Style.plain()
+    })
+    let words: [str; 18] = [
+        "Pure", "Blood", "renders", "every", "frame", "from",
+        "immutable", "scene", "slabs", "with", "editorial",
+        "Charter", "serifs", "and", "zero", "native", "C", "FFI.",
+    ]
+    let widths: Vec<f32> = []
+    for w in words {
+        widths.push(w.len().to_f32() * 7.8 + 4.0)
+    }
+    let space_w: f32 = 5.5
+    let kp_lines = bloodstained_edit.justify_paragraph(widths.view_of(), space_w, s.justify_width)
+    let gr_lines = bloodstained_edit.justify_paragraph_greedy(widths.view_of(), space_w, s.justify_width)
+    let kp_dem = bloodstained_edit.total_demerits(kp_lines.view_of()).to_i64()
+    let gr_dem = bloodstained_edit.total_demerits(gr_lines.view_of()).to_i64()
+
+    v.row("j-controls", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("j-w", "Measure: ${s.justify_width.to_i32()} pt", mono_st)
+        v.row("j-btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+            bloodstained_kit.draw_btn(mut v, "j-dec", "-25pt", .Quiet, pal, .JustifyWidthStep { delta: -25.0 })
+            bloodstained_kit.draw_btn(mut v, "j-inc", "+25pt", .Quiet, pal, .JustifyWidthStep { delta: 25.0 })
+        }
+    }
+
+    let box_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    v.col("j-preview", ui.Box { w: .Fixed { pt: s.justify_width + 24.0 }, h: .Hug, gap: 6.0, style: box_st }) { mut v =>
+        for li in 0u64..kp_lines.len() {
+            let ln = kp_lines[li]
+            let line_txt = ""
+            for wi in ln.start_word..ln.end_word {
+                if wi > ln.start_word { line_txt.push(" ") }
+                if wi < 18u64 { line_txt.push(words[wi]) }
+            }
+            v.row_ix(li, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                v.text("txt", line_txt, serif_st)
+                v.text("bad", "b=${ln.badness.to_i32()}", muted_st)
+            }
+        }
+    }
+
+    v.row("j-compare", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        bloodstained_kit.draw_pill(mut v, "p-kp", "Knuth–Plass: ${kp_lines.len()} lines · D=${kp_dem}", pal.accent_tint, pal.accent, bloodstained_themes.with_alpha(pal.accent, 0.35))
+        bloodstained_kit.draw_pill(mut v, "p-gr", "Greedy: ${gr_lines.len()} lines · D=${gr_dem}", pal.elevated, pal.ink_muted, pal.rule_subtle)
+    }
+}
+
+priv fn draw_devtools_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let mono_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    v.text("dt-desc", "Toggle floating live overlays directly over any showcase tab. Adjust layout gap, columns, and status pills in real time.", muted_st)
+    v.row("dt-btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        draw_toolbar_toggle(mut v, "dt-knobs", if s.show_knobs { "Hide Knobs Panel" } else { "Show Knobs Panel" }, s.show_knobs, pal, .ToggleKnobs)
+        draw_toolbar_toggle(mut v, "dt-perf", if s.show_perf { "Hide Perf HUD" } else { "Show Perf HUD" }, s.show_perf, pal, .TogglePerf)
+        bloodstained_kit.draw_btn(mut v, "dt-modal", "Open Modal", .Quiet, pal, .ToggleModal)
+    }
+    let fps = (s.perf.fps() + 0.5).to_i32()
+    let avg = s.perf.avg_ms()
+    v.text("dt-metrics", "PerfMonitor: ${s.perf.sample_count()} samples · ~${fps} FPS · avg ${avg} ms", mono_st)
+}
+
+priv fn draw_locales_card_body(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let mono_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let tags: [str; 5] = ["en-US", "de-DE", "fr-FR", "ru-RU", "ja-JP"]
+    let currencies: [str; 5] = ["USD", "EUR", "EUR", "RUB", "JPY"]
+    let segs: Vec<bloodstained_kit.SegmentOption<ShowcaseMsg>> = []
+    for i in 0u64..5u64 {
+        segs.push(bloodstained_kit.SegmentOption {
+            key: "loc-${i}",
+            label: tags[i].clone(),
+            active: s.active_locale_idx == i.to_u8(),
+            on_select: .LocaleSelect { idx: i.to_u8() },
+        })
+    }
+    v.row("loc-controls", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        bloodstained_kit.draw_segmented_control(mut v, "loc-seg", segs.view_of(), pal)
+        v.row("plural-ctrl", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.text("n-lbl", "n=${s.plural_count}", mono_st)
+            bloodstained_kit.draw_btn(mut v, "n-dec", "-1", .Quiet, pal, .PluralStep { delta: -1i64 })
+            bloodstained_kit.draw_btn(mut v, "n-inc", "+1", .Quiet, pal, .PluralStep { delta: 1i64 })
+        }
+    }
+
+    let cols: Vec<bloodstained_kit.TableColumn> = []
+    cols.push(bloodstained_kit.TableColumn { key: "tag", title: "Locale", width: 72.0, align_right: false, sortable: false })
+    cols.push(bloodstained_kit.TableColumn { key: "cur", title: "Currency", width: 104.0, align_right: true, sortable: false })
+    cols.push(bloodstained_kit.TableColumn { key: "list", title: "List", width: 165.0, align_right: false, sortable: false })
+    cols.push(bloodstained_kit.TableColumn { key: "rel", title: "Relative", width: 112.0, align_right: false, sortable: false })
+    cols.push(bloodstained_kit.TableColumn { key: "pl", title: "Plural", width: 0.0, align_right: true, sortable: false })
+
+    let list_items: [str; 3] = ["Kit", "Edit", "Studio"]
+    let rows: Vec<Vec<str>> = []
+    for i in 0u64..5u64 {
+        let loc = bloodstained_i18n.parse_locale(tags[i])
+        let cur = bloodstained_i18n.format_currency(loc, 12345.5, currencies[i])
+        let lst = bloodstained_i18n.format_list(loc, list_items, .And)
+        let rel = bloodstained_i18n.format_relative_seconds(loc, -300i64)
+        let pcat = bloodstained_i18n.plural_category_key(bloodstained_i18n.cardinal_plural(tags[i], s.plural_count))
+        let row: Vec<str> = [loc.to_tag(), cur, lst, rel, pcat]
+        rows.push(move row)
+    }
+
+    let dummy_tbl = bloodstained_headless.TableState.new(10u64)
+    dummy_tbl.select_row(.Some(s.active_locale_idx.to_u64()))
+    bloodstained_kit.draw_data_table(
+        mut v,
+        "i18n-table",
+        cols.view_of(),
+        rows.view_of(),
+        dummy_tbl,
+        pal,
+        "No locales",
+        { _c => .Noop },
+        { r => .LocaleSelect { idx: r.to_u8() } },
+    )
+}
+
+priv fn draw_devtools_i18n_tab(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let gap_pt = s.knobs.get_float("card_gap") ?? 14.0
+    let show_pills = s.knobs.get_bool("show_badges") ?? true
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let ink_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let mono_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let serif_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SerifBody),
+        ..ui.Style.plain()
+    })
+
+    let tags: [str; 5] = ["en-US", "de-DE", "fr-FR", "ru-RU", "ja-JP"]
+    let currencies: [str; 5] = ["USD", "EUR", "EUR", "RUB", "JPY"]
+
+    v.row("i18n-grid", ui.Box { w: .Fill, h: .Hug, gap: gap_pt, align: .Start }) { mut v =>
+        // Left: Multi-locale i18n showcase
+        v.col("i18n-left", ui.Box { w: .Fill, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "locales-card", "CLDR Multi-Locale Formatting", if show_pills { "bloodstained_i18n" } else { "" }, pal) { mut v =>
+                draw_locales_card_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "devtools-card", "Live DevTools Overlays", if show_pills { "HUD" } else { "" }, pal) { mut v =>
+                draw_devtools_card_body(s, mut v, pal)
+            }
+        }
+
+        // Right: Knuth-Plass justify_paragraph demo
+        v.col("i18n-right", ui.Box { w: .Fixed { pt: 490.0 }, h: .Hug, gap: gap_pt }) { mut v =>
+            section_card(mut v, "justify-card", "Knuth–Plass Paragraph Justification", if show_pills { "bloodstained_edit" } else { "" }, pal) { mut v =>
+                draw_justify_card_body(s, mut v, pal)
+            }
+
+            section_card(mut v, "fonts-card", "Editorial Serif Scale", if show_pills { "Charter" } else { "" }, pal) { mut v =>
+                let h1_st = v.style(ui.Style { color: .Some(pal.ink), font: bloodstained_themes.font_for(.SerifH1), ..ui.Style.plain() })
+                let h2_st = v.style(ui.Style { color: .Some(pal.ink), font: bloodstained_themes.font_for(.SerifH2), ..ui.Style.plain() })
+                v.text("sf-h1", "Charter Display Heading", h1_st)
+                v.text("sf-h2", "Balanced Editorial Hierarchy", h2_st)
+                v.text("sf-body", "Typography scales smoothly across OpenCode Dark, OpenCode Light, Warm Paper, and Study Lamp.", ink_st)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Root Draw Function
+// ---------------------------------------------------------------------------
+
+priv fn draw_modal_body(mut v: ui.View<ShowcaseMsg>, pal: bloodstained_themes.Palette) {
+    let mb_st = v.style(ui.Style { color: .Some(pal.ink), font: bloodstained_themes.font_for(.Sm), ..ui.Style.plain() })
+    let mm_st = v.style(ui.Style { color: .Some(pal.ink_muted), font: bloodstained_themes.font_for(.Xs), ..ui.Style.plain() })
+    v.text("m-p1", "Bloodstained is a pure-Blood UI framework built on Blood's native ui & ui.app runtime with zero C/Objective-C FFI.", mb_st)
+    v.text("m-p2", "All 9 sibling packages—themes, core, headless, shell, kit, edit, studio, devtools, and i18n—are active in this gallery.", mm_st)
+    v.row("m-foot", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        bloodstained_kit.draw_btn(mut v, "m-close", "Close", .Primary, pal, .ToggleModal)
+    }
+}
+
+pub fn draw_showcase(s: ShowcaseState, mut v: ui.View<ShowcaseMsg>) {
+    let pal = bloodstained_themes.palette(s.theme)
+    let root_st = v.style(ui.Style {
+        bg: .Some(pal.canvas),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+
+    v.stack("showcase-root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // 1. Top Ribbon Bar (5 tabs + theme switcher + Knobs/Perf toggles)
+            let tabs: Vec<bloodstained_shell.RibbonTabSpec<ShowcaseMsg>> = []
+            tabs.push(bloodstained_shell.RibbonTabSpec { key: ShowcaseTab.Kit.key(), label: ShowcaseTab.Kit.label(), active: s.tab is .Kit, on_select: .SelectTab { tab: .Kit } })
+            tabs.push(bloodstained_shell.RibbonTabSpec { key: ShowcaseTab.Pickers.key(), label: ShowcaseTab.Pickers.label(), active: s.tab is .Pickers, on_select: .SelectTab { tab: .Pickers } })
+            tabs.push(bloodstained_shell.RibbonTabSpec { key: ShowcaseTab.Studio.key(), label: ShowcaseTab.Studio.label(), active: s.tab is .Studio, on_select: .SelectTab { tab: .Studio } })
+            tabs.push(bloodstained_shell.RibbonTabSpec { key: ShowcaseTab.Diagrams.key(), label: ShowcaseTab.Diagrams.label(), active: s.tab is .Diagrams, on_select: .SelectTab { tab: .Diagrams } })
+            tabs.push(bloodstained_shell.RibbonTabSpec { key: ShowcaseTab.DevToolsI18n.key(), label: ShowcaseTab.DevToolsI18n.label(), active: s.tab is .DevToolsI18n, on_select: .SelectTab { tab: .DevToolsI18n } })
+
+            bloodstained_shell.draw_ribbon_bar(
+                mut v,
+                "ribbon-bar",
+                "Bloodstained",
+                0.0,
+                tabs.view_of(),
+                pal,
+            ) { mut v =>
+                draw_toolbar_toggle(mut v, "tb-knobs", "Knobs", s.show_knobs, pal, .ToggleKnobs)
+                draw_toolbar_toggle(mut v, "tb-perf", "Perf", s.show_perf, pal, .TogglePerf)
+                bloodstained_kit.draw_btn(mut v, "tb-theme", s.theme.label(), .Primary, pal, .CycleTheme)
+            }
+
+            // 2. Context Ribbon Band
+            bloodstained_shell.draw_ribbon_band(
+                mut v,
+                "ribbon-band",
+                s.band_collapsed,
+                pal,
+            ) { mut v =>
+                bloodstained_shell.draw_ribbon_group(mut v, "grp-scene", "SCENE", pal) { mut v =>
+                    v.text("scene-sub", s.tab.subtitle(), muted_st)
+                }
+                v.spacer("band-flex", .Fill, .Fixed { pt: 1.0 })
+                bloodstained_shell.draw_ribbon_sep(mut v, "sep-1", pal, true)
+                bloodstained_shell.draw_ribbon_group(mut v, "grp-actions", "QUICK", pal) { mut v =>
+                    bloodstained_kit.draw_pill(mut v, "band-ffi", "Zero FFI", pal.accent_tint, pal.accent, bloodstained_themes.with_alpha(pal.accent, 0.35))
+                    bloodstained_kit.draw_btn(mut v, "band-modal", "Modal", .Quiet, pal, .ToggleModal)
+                    bloodstained_kit.draw_btn(mut v, "band-toast", "Toast", .Quiet, pal, .KitPushToast)
+                }
+            }
+
+            // 3. Scrollable Scene Content
+            v.scroll("content-scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: 14.0 }) { mut v =>
+                match s.tab {
+                    .Kit => draw_kit_tab(s, mut v, pal),
+                    .Pickers => draw_pickers_tab(s, mut v, pal),
+                    .Studio => draw_studio_tab(s, mut v, pal),
+                    .Diagrams => draw_diagrams_tab(s, mut v, pal),
+                    .DevToolsI18n => draw_devtools_i18n_tab(s, mut v, pal),
+                }
+            }
+        }
+
+        // 4. Optional Toast Stack Overlay
+        bloodstained_kit.draw_toast_stack(
+            mut v,
+            "toast-stack",
+            s.toasts.view_of(),
+            pal,
+            { id => .KitDismissToast { id } },
+        )
+
+        // 5. Optional Knobs HUD Overlay
+        if s.show_knobs {
+            bloodstained_devtools.draw_knobs_panel(
+                mut v,
+                s.knobs,
+                { id => .KnobDec { id: id.clone() } },
+                { id => .KnobInc { id: id.clone() } },
+                { id => .KnobToggle { id: id.clone() } },
+                .Some(.KnobReset),
+            )
+        }
+
+        // 6. Optional Perf HUD Overlay
+        if s.show_perf {
+            bloodstained_devtools.draw_perf_overlay(mut v, s.perf, .TopRight)
+        }
+
+        // 7. Optional Modal Dialog
+        if s.show_modal {
+            bloodstained_shell.draw_modal(
+                mut v,
+                "showcase-modal",
+                "About Bloodstained",
+                460.0,
+                pal,
+                .ToggleModal,
+            ) { mut v => draw_modal_body(mut v, pal) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI Argument Parsing & Entry Point
+// ---------------------------------------------------------------------------
+
+struct CliConfig {
+    pub tab: ShowcaseTab
+    pub theme: bloodstained_themes.ThemeKind
+    pub snap_path: Option<str>
+}
+
+priv fn parse_scene_arg(val: str) -> Option<ShowcaseTab> {
+    if val == "kit" {
+        .Some(.Kit)
+    } else if val == "pickers" {
+        .Some(.Pickers)
+    } else if val == "studio" {
+        .Some(.Studio)
+    } else if val == "diagrams" {
+        .Some(.Diagrams)
+    } else if val == "i18n" || val == "devtools" {
+        .Some(.DevToolsI18n)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_theme_arg(val: str) -> Option<bloodstained_themes.ThemeKind> {
+    if val == "opencode_dark" {
+        .Some(.OpenCodeDark)
+    } else if val == "opencode_light" {
+        .Some(.OpenCodeLight)
+    } else if val == "warm_paper" {
+        .Some(.WarmPaper)
+    } else if val == "study_lamp" {
+        .Some(.StudyLamp)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_cli_args(args: [str]) -> CliConfig {
+    let tab: ShowcaseTab = .Kit
+    let theme: bloodstained_themes.ThemeKind = .OpenCodeDark
+    let snap_path: Option<str> = .None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--scene" && i + 1u64 < args.len() {
+            if parse_scene_arg(args[i + 1u64]) is .Some(t) {
+                tab = t
+            }
+            i = i + 2u64
+        } else if a == "--theme" && i + 1u64 < args.len() {
+            if parse_theme_arg(args[i + 1u64]) is .Some(k) {
+                theme = k
+            }
+            i = i + 2u64
+        } else if a == "--snap" && i + 1u64 < args.len() {
+            snap_path = .Some(args[i + 1u64].clone())
+            i = i + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    CliConfig { tab, theme, snap_path }
+}
+
+priv fn declare_shell(s: ShowcaseState, mut sh: ui.app.Shell<ui.app.Main, ShowcaseMsg>) {
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(WIN_W, WIN_H),
+            min: .Some(ui.app.Size.new(960.0, 640.0)),
+            toolbar: .None,
+            close: .Close,
+            visible: true,
+        },
+        theme: if s.theme.is_dark() { .Dark } else { .Light },
+        motion: if s.snap_mode { .Instant } else { .Full },
+    }
+    sh.window_with(ui.app.MAIN, "Bloodstained Showcase", spec)
+}
+
+priv fn draw_win(_id: ui.app.Main, s: ShowcaseState, mut v: ui.View<ShowcaseMsg>) {
+    draw_showcase(s, mut v)
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let cfg = parse_cli_args(args.view_of())
+    let snap_mode = cfg.snap_path is .Some(_)
+    let state = initial_state(cfg.tab, cfg.theme, snap_mode)
+
+    provide { ui.WindowHost } {
+        match cfg.snap_path {
+            .Some(out_path) => {
+                let runner = ui.app.Runner.open_headless<ui.app.Main, ShowcaseMsg>(ui.BackingScale.Retina2x)
+                defer runner.close()
+                let fonts_ready = false
+                for _frame in 0u64..3u64 {
+                    let _ = runner.next(mut state, declare_shell, draw_win, update_state)
+                    if !fonts_ready {
+                        let registered = runner.with_window(ui.app.MAIN) { mut win =>
+                            bloodstained_themes.register_editorial_fonts(mut win)
+                        }
+                        if registered {
+                            fonts_ready = true
+                            runner.invalidate_all()
+                        }
+                    }
+                }
+                let captured = false
+                let _ = runner.with_window(ui.app.MAIN) { mut win =>
+                    captured = win.screenshot(out_path)
+                }
+                if captured { 0u8 } else { 1u8 }
+            },
+            .None => {
+                let runner = ui.app.Runner.open<ui.app.Main, ShowcaseMsg>()
+                defer runner.close()
+                let fonts_ready = false
+                while runner.next(mut state, declare_shell, draw_win, update_state) {
+                    if !fonts_ready {
+                        let registered = runner.with_window(ui.app.MAIN) { mut win =>
+                            bloodstained_themes.register_editorial_fonts(mut win)
+                        }
+                        if registered {
+                            fonts_ready = true
+                            runner.invalidate_all()
+                        }
+                    }
+                }
+                0u8
+            },
+        }
+    }
+}

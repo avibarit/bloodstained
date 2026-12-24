@@ -1,0 +1,331 @@
+namespace bloodstained_kit
+
+/// Converts leading chess piece letters (K/Q/R/B/N) in SAN notation to Unicode figurines
+/// with a thin space (U+2009).
+pub fn figurine_san(san: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let replaced = false
+    for i in 0u64..san.len() {
+        let ch = san.byte(i)
+        if !replaced {
+            if ch == 75u8 {
+                b.push_str("♔ ")
+                replaced = true
+                continue
+            } else if ch == 81u8 {
+                b.push_str("♕ ")
+                replaced = true
+                continue
+            } else if ch == 82u8 {
+                b.push_str("♖ ")
+                replaced = true
+                continue
+            } else if ch == 66u8 {
+                b.push_str("♗ ")
+                replaced = true
+                continue
+            } else if ch == 78u8 {
+                b.push_str("♘ ")
+                replaced = true
+                continue
+            }
+            if !((ch >= 48u8 && ch <= 57u8) || ch == 46u8) {
+                replaced = true
+            }
+        }
+        b.push_byte(ch)
+    }
+    b.to_str() catch { std.Malformed { .. } => san }
+}
+
+/// Kind of span in a `RichFlowItem` list rendered by `draw_rich_flow`.
+@derive(Copy, Eq)
+pub enum RichFlowKind {
+    Move
+    Word
+    Break
+}
+
+/// One inline item for `draw_rich_flow`: a clickable SAN move chip, a prose word, or a forced line break.
+pub struct RichFlowItem {
+    pub kind: RichFlowKind
+    pub text: str
+    pub annotation: str
+    pub eval: str
+    pub move_idx: u64
+    pub is_mainline: bool
+    pub has_tick: bool
+    pub is_active: bool
+    pub bold: bool
+    pub italic: bool
+}
+
+/// Builds a move-link item for `draw_rich_flow`.
+pub fn flow_move(
+    label: str,
+    annotation: str,
+    eval: str,
+    move_idx: u64,
+    is_mainline: bool,
+    has_tick: bool,
+    is_active: bool,
+) -> RichFlowItem {
+    RichFlowItem {
+        kind: .Move
+        text: label.clone()
+        annotation: annotation.clone()
+        eval: eval.clone()
+        move_idx
+        is_mainline
+        has_tick
+        is_active
+        bold: false
+        italic: false
+    }
+}
+
+/// Builds a prose word item for `draw_rich_flow`.
+pub fn flow_word(text: str, bold: bool, italic: bool) -> RichFlowItem {
+    RichFlowItem {
+        kind: .Word
+        text: text.clone()
+        annotation: ""
+        eval: ""
+        move_idx: 0u64
+        is_mainline: false
+        has_tick: false
+        is_active: false
+        bold
+        italic
+    }
+}
+
+/// Builds a forced line-break item for `draw_rich_flow`.
+pub fn flow_break() -> RichFlowItem {
+    RichFlowItem {
+        kind: .Break
+        text: ""
+        annotation: ""
+        eval: ""
+        move_idx: 0u64
+        is_mainline: false
+        has_tick: false
+        is_active: false
+        bold: false
+        italic: false
+    }
+}
+
+priv fn move_display_text(item: RichFlowItem) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(figurine_san(item.text))
+    if item.annotation.len() > 0u64 {
+        b.push_str(item.annotation)
+    }
+    if item.eval.len() > 0u64 {
+        b.push_str(" ${item.eval}")
+    }
+    b.to_str() catch { std.Malformed { .. } => item.text }
+}
+
+priv fn flow_word_font(item: RichFlowItem) -> ui.Font {
+    if item.bold {
+        bloodstained_themes.font_for(.XsBold)
+    } else if item.italic {
+        bloodstained_themes.font_for(.SerifQuote)
+    } else {
+        bloodstained_themes.font_for(.Xs)
+    }
+}
+
+priv fn move_font(item: RichFlowItem) -> ui.Font {
+    if item.is_mainline || item.is_active {
+        bloodstained_themes.font_for(.SmBold)
+    } else {
+        bloodstained_themes.font_for(.Xs)
+    }
+}
+
+/// Renders a wrapped inline flow of clickable move chips and prose words, mirroring
+/// Measured inline wrapping for mixed move chips and prose spans.
+pub fn draw_rich_flow<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [RichFlowItem],
+    max_w: f32,
+    gap: f32,
+    pal: bloodstained_themes.Palette,
+    on_move: |u64| -> Msg,
+) {
+    let g: f32 = if gap >= 0.0 { gap } else { 5.0 }
+    let tick_font = bloodstained_themes.font_for(.Xxs)
+    let limit_w: f32 = if max_w > 0.0 { max_w } else { v.vp().w }
+
+    let widths = Vec.new<f32>()
+    for i in 0u64..items.len() {
+        let it = items[i]
+        let w: f32 = match it.kind {
+            .Move => {
+                let disp = move_display_text(it)
+                let tw = v.measure_text(disp, move_font(it))
+                let tick_w: f32 = if it.has_tick { g * 0.8 + v.measure_text("✓", tick_font) } else { 0.0 }
+                (if tw > 8.0 { tw } else { 36.0 }) + 13.0 + tick_w
+            }
+            .Word => {
+                let tw = v.measure_text(it.text, flow_word_font(it))
+                if tw > 2.0 { tw } else { it.text.len().to_f32() * 6.0 }
+            }
+            .Break => limit_w
+        }
+        widths.push(w)
+    }
+
+    let row_starts = Vec.new<u64>()
+    let row_ends = Vec.new<u64>()
+    let cur_start: u64 = 0u64
+    let cur_w: f32 = 0.0
+    for i in 0u64..items.len() {
+        let it = items[i]
+        if it.kind is .Break {
+            if i > cur_start {
+                row_starts.push(cur_start)
+                row_ends.push(i)
+            }
+            row_starts.push(i)
+            row_ends.push(i + 1u64)
+            cur_start = i + 1u64
+            cur_w = 0.0
+            continue
+        }
+        let iw = widths[i]
+        let add_w: f32 = if i == cur_start { iw } else { cur_w + g + iw }
+        if i > cur_start && add_w > limit_w {
+            if i > cur_start {
+                row_starts.push(cur_start)
+                row_ends.push(i)
+            }
+            cur_start = i
+            cur_w = iw
+        } else {
+            cur_w = add_w
+        }
+    }
+    if cur_start < items.len() {
+        row_starts.push(cur_start)
+        row_ends.push(items.len())
+    }
+
+    let move_dark = pal.is_dark
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: g, align: .Start }, |mut v| {
+        for r in 0u64..row_starts.len() {
+            let start = row_starts[r]
+            let end = row_ends[r]
+            if start >= items.len() || end > items.len() {
+                continue
+            }
+            if items[start].kind is .Break {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: 2.0 } }, |_v| {})
+                continue
+            }
+            v.row_ix(r, ui.Box { w: .Hug, h: .Hug, gap: g, align: .Center }, |mut v| {
+                for i in start..end {
+                    let it = items[i]
+                    let k = "$key-$i"
+                    match it.kind {
+                        .Move => {
+                            let active = it.is_active
+                            let mainline = it.is_mainline
+                            let disp = move_display_text(it)
+                            let bg: ui.Color = if active {
+                                pal.accent
+                            } else if mainline {
+                                pal.elevated
+                            } else {
+                                ui.Color.clear()
+                            }
+                            let fg: ui.Color = if active {
+                                bloodstained_themes.rgb(0xFFFFFFu32)
+                            } else if mainline {
+                                pal.ink
+                            } else {
+                                pal.ink_muted
+                            }
+                            let bd: ui.Color = if active {
+                                pal.accent
+                            } else if mainline {
+                                pal.rule
+                            } else {
+                                bloodstained_themes.with_alpha(pal.rule, 0.55)
+                            }
+                            let hov: ui.Color = if active {
+                                bloodstained_themes.with_alpha(pal.accent, 0.90)
+                            } else {
+                                pal.hover
+                            }
+                            let prs: ui.Color = if active {
+                                bloodstained_themes.with_alpha(pal.accent, 0.78)
+                            } else {
+                                pal.ribbon_press
+                            }
+                            let st = ui.Style {
+                                pad: ui.Insets.xy(6.5, 2.5),
+                                radius: bloodstained_themes.R_XS,
+                                squircle: true,
+                                corners: ui.CornerShape.Squircle,
+                                border_w: 0.5,
+                                bg: .Some(bg),
+                                hover_bg: .Some(hov),
+                                pressed_bg: .Some(prs),
+                                border: .Some(bd),
+                                ..ui.Style.plain()
+                            }
+                            if active {
+                                let sh_a: f32 = if move_dark { 0x44u32.to_f32() / 255.0 } else { pal.accent.a * 0.28 }
+                                st = ui.Style {
+                                    shadow_blur: 3.0,
+                                    shadow_dy: 1.0,
+                                    shadow_alpha: sh_a,
+                                    ..st
+                                }
+                            }
+                            let chip_st = v.style(st)
+                            let txt_st = v.style(ui.Style {
+                                color: .Some(fg),
+                                font: move_font(it),
+                                ..ui.Style.plain()
+                            })
+                            let tick_fg: ui.Color = if active {
+                                bloodstained_themes.rgb(0xFFE0A3u32)
+                            } else {
+                                pal.amber
+                            }
+                            let tick_st = v.style(ui.Style {
+                                color: .Some(tick_fg),
+                                font: tick_font,
+                                ..ui.Style.plain()
+                            })
+                            let move_idx = it.move_idx
+                            let has_tick = it.has_tick
+                            v.row(k, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: chip_st }, |mut v| {
+                                v.on_click(on_move(move_idx))
+                                v.text("m", disp, txt_st)
+                                if has_tick {
+                                    v.text("tick", "✓", tick_st)
+                                }
+                            })
+                        }
+                        .Word => {
+                            let txt_st = v.style(ui.Style {
+                                color: .Some(if it.bold { pal.ink } else { pal.ink_muted }),
+                                font: flow_word_font(it),
+                                ..ui.Style.plain()
+                            })
+                            v.text(k, it.text, txt_st)
+                        }
+                        .Break => {}
+                    }
+                }
+            })
+        }
+    })
+}

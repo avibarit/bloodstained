@@ -1,0 +1,304 @@
+namespace bloodstained_core
+
+/// Typed in-memory, JSON-serializable key-value preferences store.
+/// Insertion order is preserved across updates and JSON round-trips.
+pub struct Prefs {
+    priv entries: std.OrderedMap<str, std.json.Value>,
+}
+
+/// Creates an empty [[Prefs]] store.
+pub fn Prefs.new() -> Prefs {
+    Prefs { entries: std.OrderedMap.new() }
+}
+
+/// Returns the number of stored keys.
+pub fn Prefs.len(p: Prefs) -> u64 {
+    p.entries.len()
+}
+
+/// Returns `true` when no keys are stored.
+pub fn Prefs.is_empty(p: Prefs) -> bool {
+    p.entries.is_empty()
+}
+
+/// Returns `true` when `key` is present (even if its value is `null` or a different type).
+pub fn Prefs.contains(p: Prefs, key: str) -> bool {
+    p.entries.contains(key)
+}
+
+/// Removes all entries from `p`.
+pub fn Prefs.clear(mut p: Prefs) {
+    p.entries.clear()
+}
+
+/// Removes `key`, returning `true` if it was present.
+pub fn Prefs.remove(mut p: Prefs, key: str) -> bool {
+    p.entries.remove(key).is_some()
+}
+
+/// Stores a string value under `key`.
+pub fn Prefs.set_str(mut p: Prefs, key: str, value: str) {
+    p.entries.insert(key.clone(), std.json.Value.Str { value: value.clone() })
+}
+
+/// Returns a borrowed string view if `key` exists and holds a JSON string.
+pub fn Prefs.get_str_view(p: Prefs, key: str) -> Option<view str> {
+    match p.entries.get_view(key) {
+        .Some(v) => v.as_str_view(),
+        .None => .None,
+    }
+}
+
+/// Returns an owned copy of the string if `key` exists and holds a JSON string.
+pub fn Prefs.get_str(p: Prefs, key: str) -> Option<str> {
+    match p.entries.get_view(key) {
+        .Some(v) => v.as_str(),
+        .None => .None,
+    }
+}
+
+/// Stores a boolean value under `key`.
+pub fn Prefs.set_bool(mut p: Prefs, key: str, value: bool) {
+    p.entries.insert(key.clone(), std.json.Value.Bool { value })
+}
+
+/// Returns the boolean value if `key` exists and holds a JSON boolean.
+pub fn Prefs.get_bool(p: Prefs, key: str) -> Option<bool> {
+    match p.entries.get_view(key) {
+        .Some(v) => v.as_bool(),
+        .None => .None,
+    }
+}
+
+/// Stores a signed 64-bit integer value under `key`.
+pub fn Prefs.set_i64(mut p: Prefs, key: str, value: i64) {
+    p.entries.insert(key.clone(), std.json.Value.from_i64(value))
+}
+
+/// Returns the signed 64-bit integer if `key` exists and holds an exact JSON integer in `i64`.
+pub fn Prefs.get_i64(p: Prefs, key: str) -> Option<i64> {
+    match p.entries.get_view(key) {
+        .Some(v) => v.as_i64(),
+        .None => .None,
+    }
+}
+
+/// Stores an IEEE-754 `f64` value under `key` (non-finite values encode as JSON `null`).
+pub fn Prefs.set_f64(mut p: Prefs, key: str, value: f64) {
+    p.entries.insert(key.clone(), std.json.Value.from_f64(value))
+}
+
+/// Returns the `f64` value if `key` exists and holds a finite JSON number.
+pub fn Prefs.get_f64(p: Prefs, key: str) -> Option<f64> {
+    match p.entries.get_view(key) {
+        .Some(v) => v.as_f64(),
+        .None => .None,
+    }
+}
+
+/// Serializes all preferences as a compact RFC 8259 JSON object string.
+pub fn Prefs.to_json(p: Prefs) -> str {
+    let n = p.entries.len()
+    let keys: Vec<str> = Vec.with_capacity(n)
+    let values: Vec<std.json.Value> = Vec.with_capacity(n)
+    for i in 0..n {
+        let .Some(k) = p.entries.key_view_at(i) else { continue }
+        let .Some(v) = p.entries.value_view_at(i) else { continue }
+        keys.push(k.to_owned())
+        values.push(v.to_owned())
+    }
+    let obj = std.json.Value.Object { keys: keys.items, values: values.items }
+    obj.encode()
+}
+
+/// Parses a JSON object string into a [[Prefs]] store.
+/// Duplicate keys keep the last value. Fails with [[std.json.Bad]] if the input is
+/// malformed JSON or not a JSON object.
+pub fn Prefs.from_json(text: str) -> Prefs fails { std.json.Bad } {
+    let parsed = std.json.Value.parse(text)?
+    match move parsed {
+        .Object { keys, values } => {
+            let entries: std.OrderedMap<str, std.json.Value> = std.OrderedMap.with_capacity(keys.len())
+            let kv: Vec<str> = Vec { items: keys }
+            let vv: Vec<std.json.Value> = Vec { items: values }
+            let count = std.num.min(kv.len(), vv.len())
+            for i in 0..count {
+                let k = kv.get_view(i)
+                let v = vv.get_view(i)
+                if k is .Some(ks) {
+                    if v is .Some(vs) {
+                        entries.insert(ks.to_owned(), vs.to_owned())
+                    }
+                }
+            }
+            Prefs { entries }
+        },
+        .Null => fail std.json.Bad { at: 0u64, expected: "object", found: .Null },
+        .Bool { value: true } => fail std.json.Bad { at: 0u64, expected: "object", found: .True },
+        .Bool { value: false } => fail std.json.Bad { at: 0u64, expected: "object", found: .False },
+        .Number { .. } => fail std.json.Bad { at: 0u64, expected: "object", found: .Number },
+        .Str { .. } => fail std.json.Bad { at: 0u64, expected: "object", found: .Str },
+        .List { .. } => fail std.json.Bad { at: 0u64, expected: "object", found: .OpenList },
+    }
+}
+
+/// Resolved platform-conventional application directories.
+@derive(Eq, Show)
+pub struct AppDirs {
+    pub app_name: str,
+    pub config_dir: str,
+    pub data_dir: str,
+    pub cache_dir: str,
+}
+
+fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => s.clone(),
+    }
+}
+
+fn trim_trailing_seps(path: str, sep: u8) -> view str {
+    let end = path.len()
+    let trimmed = loop (i: u64 = end) {
+        if i == 0u64 { break 0u64 }
+        let b = path.byte(i - 1u64)
+        if b == sep || (sep == 92u8 && b == 47u8) {
+            continue(i - 1u64)
+        }
+        break i
+    }
+    // Keep a bare root slash "/" on POSIX.
+    if trimmed == 0u64 && end > 0u64 && sep == 47u8 && path.byte(0u64) == 47u8 {
+        return path[0u64..1u64]
+    }
+    path[0u64..trimmed]
+}
+
+fn join_sep(base: str, child: str, sep_str: str, sep_byte: u8) -> str {
+    if base.is_empty() {
+        return child.clone()
+    }
+    if child.is_empty() {
+        return base.clone()
+    }
+    let clean_base: view str = trim_trailing_seps(base, sep_byte)
+    if clean_base == "/" && sep_byte == 47u8 {
+        return "/${child}"
+    }
+    if clean_base.is_empty() {
+        return child.clone()
+    }
+    "${clean_base}${sep_str}${child}"
+}
+
+fn is_macos_os(os_lower: str) -> bool {
+    os_lower == "macos" || os_lower == "darwin" || os_lower == "mac" || os_lower == "osx"
+}
+
+fn is_windows_os(os_lower: str) -> bool {
+    os_lower == "windows" || os_lower == "win" || os_lower == "win32" || os_lower == "win64"
+}
+
+/// Purely resolves config, data, and cache directories for `app_name` given `home` and `os`.
+/// - macOS (`"macos"`, `"darwin"`, `"mac"`, `"osx"`): `Library/Application Support/<app>`, `Library/Caches/<app>`
+/// - Windows (`"windows"`, `"win"`, `"win32"`, `"win64"`): `AppData\Roaming\<app>`, `AppData\Local\<app>\Cache`
+/// - Linux / other POSIX: `.config/<app>`, `.local/share/<app>`, `.cache/<app>`
+pub fn AppDirs.resolve(app_name: str, home: str, os: str) -> AppDirs {
+    let os_lower = ascii_lower(os)
+    if is_macos_os(os_lower) {
+        let support = join_sep(home, "Library/Application Support", "/", 47u8)
+        let caches = join_sep(home, "Library/Caches", "/", 47u8)
+        let config_dir = join_sep(support, app_name, "/", 47u8)
+        let data_dir = config_dir.clone()
+        let cache_dir = join_sep(caches, app_name, "/", 47u8)
+        return AppDirs { app_name: app_name.clone(), config_dir, data_dir, cache_dir }
+    }
+    if is_windows_os(os_lower) {
+        let roaming = join_sep(home, "AppData\\Roaming", "\\", 92u8)
+        let local = join_sep(home, "AppData\\Local", "\\", 92u8)
+        let config_dir = join_sep(roaming, app_name, "\\", 92u8)
+        let data_dir = config_dir.clone()
+        let local_app = join_sep(local, app_name, "\\", 92u8)
+        let cache_dir = join_sep(local_app, "Cache", "\\", 92u8)
+        return AppDirs { app_name: app_name.clone(), config_dir, data_dir, cache_dir }
+    }
+    let cfg_base = join_sep(home, ".config", "/", 47u8)
+    let data_base = join_sep(home, ".local/share", "/", 47u8)
+    let cache_base = join_sep(home, ".cache", "/", 47u8)
+    AppDirs {
+        app_name: app_name.clone(),
+        config_dir: join_sep(cfg_base, app_name, "/", 47u8),
+        data_dir: join_sep(data_base, app_name, "/", 47u8),
+        cache_dir: join_sep(cache_base, app_name, "/", 47u8),
+    }
+}
+
+/// Purely resolves app directories, honoring non-empty XDG overrides on Linux/POSIX.
+pub fn AppDirs.resolve_xdg(
+    app_name: str,
+    home: str,
+    os: str,
+    xdg_config_home: Option<str>,
+    xdg_data_home: Option<str>,
+    xdg_cache_home: Option<str>,
+) -> AppDirs {
+    let os_lower = ascii_lower(os)
+    if is_macos_os(os_lower) || is_windows_os(os_lower) {
+        return AppDirs.resolve(app_name, home, os)
+    }
+    let cfg_base = match xdg_config_home {
+        .Some(v) if !v.is_empty() => v.clone(),
+        _ => join_sep(home, ".config", "/", 47u8),
+    }
+    let data_base = match xdg_data_home {
+        .Some(v) if !v.is_empty() => v.clone(),
+        _ => join_sep(home, ".local/share", "/", 47u8),
+    }
+    let cache_base = match xdg_cache_home {
+        .Some(v) if !v.is_empty() => v.clone(),
+        _ => join_sep(home, ".cache", "/", 47u8),
+    }
+    AppDirs {
+        app_name: app_name.clone(),
+        config_dir: join_sep(cfg_base, app_name, "/", 47u8),
+        data_dir: join_sep(data_base, app_name, "/", 47u8),
+        cache_dir: join_sep(cache_base, app_name, "/", 47u8),
+    }
+}
+
+fn dir_sep(dir: str) -> (str, u8) {
+    if dir.contains("\\") {
+        ("\\", 92u8)
+    } else {
+        ("/", 47u8)
+    }
+}
+
+/// Joins `file_name` onto `d.config_dir`.
+pub fn AppDirs.config_file(d: AppDirs, file_name: str) -> str {
+    let (sep_s, sep_b) = dir_sep(d.config_dir)
+    join_sep(d.config_dir, file_name, sep_s, sep_b)
+}
+
+/// Joins `file_name` onto `d.data_dir`.
+pub fn AppDirs.data_file(d: AppDirs, file_name: str) -> str {
+    let (sep_s, sep_b) = dir_sep(d.data_dir)
+    join_sep(d.data_dir, file_name, sep_s, sep_b)
+}
+
+/// Joins `file_name` onto `d.cache_dir`.
+pub fn AppDirs.cache_file(d: AppDirs, file_name: str) -> str {
+    let (sep_s, sep_b) = dir_sep(d.cache_dir)
+    join_sep(d.cache_dir, file_name, sep_s, sep_b)
+}

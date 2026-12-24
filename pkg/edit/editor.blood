@@ -1,0 +1,732 @@
+namespace bloodstained_edit
+
+/// A cursor or selection in byte offsets within the editor buffer.
+/// `anchor` is where the selection started; `head` is the active caret end.
+@derive(Copy, Eq)
+pub struct Caret {
+    pub anchor: u64,
+    pub head: u64,
+}
+
+/// Creates a collapsed caret at byte offset `pos`.
+pub fn Caret.new(pos: u64) -> Caret {
+    Caret { anchor: pos, head: pos }
+}
+
+/// Creates a caret with an active selection between `anchor` and `head`.
+pub fn Caret.with_selection(anchor: u64, head: u64) -> Caret {
+    Caret { anchor, head }
+}
+
+/// Returns the ordered `(start, end)` byte range of the caret's selection.
+pub fn Caret.selection_range(c: Caret) -> (u64, u64) {
+    if c.anchor <= c.head {
+        (c.anchor, c.head)
+    } else {
+        (c.head, c.anchor)
+    }
+}
+
+/// Returns `true` when the caret has no selected text (`anchor == head`).
+pub fn Caret.is_collapsed(c: Caret) -> bool {
+    c.anchor == c.head
+}
+
+/// Semantic kind of an inline rich-text mark.
+@derive(Copy, Eq)
+pub enum TextMarkKind {
+    Bold,
+    Italic,
+    Code,
+    Link,
+    Highlight,
+    Error,
+}
+
+/// An inline annotation spanning byte range `[start, end)` with an optional `tag`
+/// (e.g. URL for `Link`, diagnostic message for `Error`).
+@derive(Eq)
+pub struct TextMark {
+    pub start: u64,
+    pub end: u64,
+    pub kind: TextMarkKind,
+    pub tag: str,
+}
+
+/// Creates a new `TextMark`, normalizing `start <= end`.
+pub fn TextMark.new(start: u64, end: u64, kind: TextMarkKind, move tag: str) -> TextMark {
+    if start <= end {
+        TextMark { start, end, kind, tag }
+    } else {
+        TextMark { start: end, end: start, kind, tag }
+    }
+}
+
+/// A foldable logical line region. When `collapsed` is `true`, `start_line` remains
+/// visible as the fold header and lines `(start_line + 1)..=end_line` are hidden.
+@derive(Copy, Eq)
+pub struct FoldRange {
+    pub start_line: u64,
+    pub end_line: u64,
+    pub collapsed: bool,
+}
+
+/// Creates a new `FoldRange`, ensuring `end_line >= start_line`.
+pub fn FoldRange.new(start_line: u64, end_line: u64, collapsed: bool) -> FoldRange {
+    let end: u64 = if end_line >= start_line { end_line } else { start_line }
+    FoldRange { start_line, end_line: end, collapsed }
+}
+
+/// Returns `true` when this fold hides logical `line`.
+pub fn FoldRange.hides_line(f: FoldRange, line: u64) -> bool {
+    f.collapsed && line > f.start_line && line <= f.end_line
+}
+
+/// Translates between logical buffer lines and visible display rows, accounting
+/// for collapsed `FoldRange` regions.
+pub struct DisplayMap {
+    pub total_lines: u64,
+    pub folds: Vec<FoldRange>,
+}
+
+/// Creates a `DisplayMap` covering `total_lines` logical lines with no folds.
+pub fn DisplayMap.new(total_lines: u64) -> DisplayMap {
+    DisplayMap { total_lines, folds: Vec.new<FoldRange>() }
+}
+
+/// Registers a fold range (or updates an existing fold with the same `start_line`).
+pub fn DisplayMap.add_fold(mut m: DisplayMap, start_line: u64, end_line: u64, collapsed: bool) {
+    let range: FoldRange = FoldRange.new(start_line, end_line, collapsed)
+    for i in 0..m.folds.len() {
+        if m.folds[i].start_line == start_line {
+            m.folds[i] = range
+            return
+        }
+    }
+    m.folds.push(range)
+}
+
+/// Toggles the collapsed state of the fold starting at `start_line`.
+/// Returns `true` if a matching fold was found.
+pub fn DisplayMap.toggle_fold(mut m: DisplayMap, start_line: u64) -> bool {
+    for i in 0..m.folds.len() {
+        if m.folds[i].start_line == start_line {
+            let cur: bool = m.folds[i].collapsed
+            m.folds[i].collapsed = !cur
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` if logical `line` is hidden by any collapsed fold range.
+pub fn DisplayMap.is_line_hidden(m: DisplayMap, line: u64) -> bool {
+    for fold in m.folds {
+        if fold.hides_line(line) {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns the total number of visible display rows.
+pub fn DisplayMap.visible_row_count(m: DisplayMap) -> u64 {
+    let count: u64 = 0
+    for line in 0..m.total_lines {
+        if !m.is_line_hidden(line) {
+            count = count + 1
+        }
+    }
+    count
+}
+
+/// Maps a logical line number to its visible display row, or `.None` if out of range or hidden.
+pub fn DisplayMap.line_to_row(m: DisplayMap, line: u64) -> Option<u64> {
+    if line >= m.total_lines || m.is_line_hidden(line) {
+        return .None
+    }
+    let row: u64 = 0
+    for l in 0..line {
+        if !m.is_line_hidden(l) {
+            row = row + 1
+        }
+    }
+    .Some(row)
+}
+
+/// Maps a visible display row index back to its logical line number, or `.None` if out of range.
+pub fn DisplayMap.row_to_line(m: DisplayMap, row: u64) -> Option<u64> {
+    let cur_row: u64 = 0
+    for line in 0..m.total_lines {
+        if !m.is_line_hidden(line) {
+            if cur_row == row {
+                return .Some(line)
+            }
+            cur_row = cur_row + 1
+        }
+    }
+    .None
+}
+
+/// Returns the ordered list of visible logical line indices.
+pub fn DisplayMap.visible_lines(m: DisplayMap) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    for line in 0..m.total_lines {
+        if !m.is_line_hidden(line) {
+            out.push(line)
+        }
+    }
+    out
+}
+
+/// Immutable snapshot of editor text, carets, and inline marks for undo/redo.
+pub struct EditSnapshot {
+    pub text: str,
+    pub carets: Vec<Caret>,
+    pub marks: Vec<TextMark>,
+}
+
+/// Bounded undo/redo stack holding `EditSnapshot` entries.
+pub struct UndoHistory {
+    pub undo_stack: Vec<EditSnapshot>,
+    pub redo_stack: Vec<EditSnapshot>,
+    pub max_depth: u64,
+}
+
+/// Creates a bounded `UndoHistory` retaining at most `max_depth` undo entries.
+pub fn UndoHistory.new(max_depth: u64) -> UndoHistory {
+    UndoHistory {
+        undo_stack: Vec.new<EditSnapshot>(),
+        redo_stack: Vec.new<EditSnapshot>(),
+        max_depth,
+    }
+}
+
+/// Returns `true` if there is at least one state to undo.
+pub fn UndoHistory.can_undo(h: UndoHistory) -> bool {
+    !h.undo_stack.is_empty()
+}
+
+/// Returns `true` if there is at least one state to redo.
+pub fn UndoHistory.can_redo(h: UndoHistory) -> bool {
+    !h.redo_stack.is_empty()
+}
+
+/// Clears both undo and redo stacks.
+pub fn UndoHistory.clear(mut h: UndoHistory) {
+    h.undo_stack.clear()
+    h.redo_stack.clear()
+}
+
+/// Records a snapshot onto the undo stack, clears the redo stack, and enforces `max_depth`.
+pub fn UndoHistory.push(mut h: UndoHistory, move snap: EditSnapshot) {
+    h.redo_stack.clear()
+    if h.max_depth == 0 {
+        return
+    }
+    h.undo_stack.push(move snap)
+    if h.undo_stack.len() > h.max_depth {
+        let excess: u64 = h.undo_stack.len() - h.max_depth
+        h.undo_stack.drop_front(excess)
+    }
+}
+
+/// Pops the most recent undo snapshot, pushing `current` onto the redo stack.
+pub fn UndoHistory.undo(mut h: UndoHistory, move current: EditSnapshot) -> Option<EditSnapshot> {
+    let prev: EditSnapshot = try {
+        h.undo_stack.pop()?
+    } catch {
+        std.NotFound => return .None
+    }
+    h.redo_stack.push(move current)
+    .Some(move prev)
+}
+
+/// Pops the most recent redo snapshot, pushing `current` onto the undo stack.
+pub fn UndoHistory.redo(mut h: UndoHistory, move current: EditSnapshot) -> Option<EditSnapshot> {
+    let next: EditSnapshot = try {
+        h.redo_stack.pop()?
+    } catch {
+        std.NotFound => return .None
+    }
+    h.undo_stack.push(move current)
+    .Some(move next)
+}
+
+/// Counts logical lines in `text` (an empty buffer has 1 line; each `\n` starts a new line).
+pub fn count_lines(text: str) -> u64 {
+    let count: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == 10u8 {
+            count = count + 1
+        }
+    }
+    count
+}
+
+/// Clamps byte offset `pos` to `<= text.len()` on a valid UTF-8 scalar boundary.
+fn clamp_pos(text: str, pos: u64) -> u64 {
+    if pos >= text.len() {
+        return text.len()
+    }
+    text.floor_char_boundary(pos)
+}
+
+/// Sorts carets by `(start, end)` ascending and merges overlapping selections.
+fn normalize_carets(text: str, mut carets: Vec<Caret>) {
+    if carets.is_empty() {
+        carets.push(Caret.new(0))
+        return
+    }
+    for i in 0..carets.len() {
+        let a: u64 = clamp_pos(text, carets[i].anchor)
+        let h: u64 = clamp_pos(text, carets[i].head)
+        carets[i] = Caret { anchor: a, head: h }
+    }
+    carets.sort_by { (a: Caret, b: Caret) -> std.Ordering =>
+        let (as_, ae) = a.selection_range()
+        let (bs, be) = b.selection_range()
+        if as_ < bs {
+            .Less
+        } else if as_ > bs {
+            .Greater
+        } else if ae < be {
+            .Less
+        } else if ae > be {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+
+    let merged: Vec<Caret> = Vec.with_capacity<Caret>(carets.len())
+    for c in carets {
+        if merged.is_empty() {
+            merged.push(c)
+            continue
+        }
+        let last_idx: u64 = merged.len() - 1
+        let (ls, le) = merged[last_idx].selection_range()
+        let (cs, ce) = c.selection_range()
+        // Merge if identical position or overlapping ranges.
+        let overlaps: bool = (cs < le) || (cs == le && (ls == le || cs == ce))
+        if overlaps {
+            let ns: u64 = if ls < cs { ls } else { cs }
+            let ne: u64 = if le > ce { le } else { ce }
+            merged[last_idx] = Caret { anchor: ns, head: ne }
+        } else {
+            merged.push(c)
+        }
+    }
+    carets = move merged
+}
+
+/// Shifts a single byte position across edit `[old_start, old_end) -> new_len`.
+fn shift_pos_for_edit(pos: u64, old_start: u64, old_end: u64, new_len: u64) -> u64 {
+    if pos <= old_start {
+        return pos
+    }
+    if pos >= old_end {
+        return old_start + new_len + (pos - old_end)
+    }
+    old_start + new_len
+}
+
+/// Adjusts inline marks for a single edit `[old_start, old_end) -> new_len`.
+fn adjust_marks_for_edit(mut marks: Vec<TextMark>, old_start: u64, old_end: u64, new_len: u64) {
+    let is_insert: bool = old_start == old_end
+    let old_marks: Vec<TextMark> = std.mem.take(mut marks)
+    let kept: Vec<TextMark> = Vec.with_capacity<TextMark>(old_marks.len())
+    for m in move old_marks {
+        let ns: u64 = if m.start < old_start {
+            m.start
+        } else if m.start == old_start {
+            if is_insert { old_start + new_len } else { old_start }
+        } else if m.start >= old_end {
+            old_start + new_len + (m.start - old_end)
+        } else {
+            old_start
+        }
+
+        let ne: u64 = if m.end <= old_start {
+            m.end
+        } else if m.end >= old_end {
+            if is_insert && m.end == old_start {
+                m.end
+            } else {
+                old_start + new_len + (m.end - old_end)
+            }
+        } else {
+            old_start
+        }
+
+        if ns < ne {
+            kept.push(TextMark { start: ns, end: ne, kind: m.kind, tag: move m.tag })
+        }
+    }
+    marks = move kept
+}
+
+/// A pure-Blood rich text editor supporting multiple carets, inline marks,
+/// code folding via `DisplayMap`, bounded undo/redo, find/replace, and secure masking.
+pub struct RichEditor {
+    pub text: str,
+    pub carets: Vec<Caret>,
+    pub marks: Vec<TextMark>,
+    pub display: DisplayMap,
+    pub history: UndoHistory,
+    pub secure_mode: bool,
+    pub mask_char: str,
+}
+
+/// Creates an empty `RichEditor` with a single caret at offset 0 and undo depth 128.
+pub fn RichEditor.new() -> RichEditor {
+    RichEditor.from_text("")
+}
+
+/// Creates a `RichEditor` initialized with `text`, a single caret at offset 0, and undo depth 128.
+pub fn RichEditor.from_text(move text: str) -> RichEditor {
+    let line_cnt: u64 = count_lines(text)
+    let carets: Vec<Caret> = Vec.new<Caret>()
+    carets.push(Caret.new(0))
+    RichEditor {
+        text: move text,
+        carets,
+        marks: Vec.new<TextMark>(),
+        display: DisplayMap.new(line_cnt),
+        history: UndoHistory.new(128),
+        secure_mode: false,
+        mask_char: "•",
+    }
+}
+
+/// Captures a cloned `EditSnapshot` of the current editor state.
+fn RichEditor.snapshot(ed: RichEditor) -> EditSnapshot {
+    EditSnapshot {
+        text: ed.text.clone(),
+        carets: ed.carets.clone(),
+        marks: ed.marks.clone(),
+    }
+}
+
+/// Restores editor text, carets, marks, and display line count from `snap`.
+fn RichEditor.restore(mut ed: RichEditor, move snap: EditSnapshot) {
+    ed.text = move snap.text
+    ed.carets = move snap.carets
+    ed.marks = move snap.marks
+    ed.display.total_lines = count_lines(ed.text)
+    normalize_carets(ed.text, mut ed.carets)
+}
+
+/// Borrows the current buffer contents.
+pub fn RichEditor.text_view(ed: RichEditor) -> view str {
+    ed.text
+}
+
+/// Returns the number of logical lines in the buffer.
+pub fn RichEditor.line_count(ed: RichEditor) -> u64 {
+    count_lines(ed.text)
+}
+
+/// Returns all logical lines as owned strings (preserving trailing empty line after `\n`).
+pub fn RichEditor.lines(ed: RichEditor) -> Vec<str> {
+    std.text.split(ed.text, "\n")
+}
+
+/// Returns the text of only visible lines (excluding lines hidden by collapsed folds).
+pub fn RichEditor.visible_lines(ed: RichEditor) -> Vec<str> {
+    let all: Vec<str> = std.text.split(ed.text, "\n")
+    let out: Vec<str> = Vec.new<str>()
+    for i in 0..all.len() {
+        if !ed.display.is_line_hidden(i) {
+            out.push(all[i].clone())
+        }
+    }
+    out
+}
+
+/// Replaces the caret list with `carets`, clamping and normalizing overlaps.
+pub fn RichEditor.set_carets(mut ed: RichEditor, move carets: Vec<Caret>) {
+    ed.carets = move carets
+    normalize_carets(ed.text, mut ed.carets)
+}
+
+/// Adds a collapsed caret at byte offset `pos` (sorted and merged with existing carets).
+pub fn RichEditor.add_caret(mut ed: RichEditor, pos: u64) {
+    let clamped: u64 = clamp_pos(ed.text, pos)
+    ed.carets.push(Caret.new(clamped))
+    normalize_carets(ed.text, mut ed.carets)
+}
+
+/// Adds a caret with selection `(anchor, head)` (sorted and merged with existing carets).
+pub fn RichEditor.add_caret_selection(mut ed: RichEditor, anchor: u64, head: u64) {
+    ed.carets.push(Caret.with_selection(anchor, head))
+    normalize_carets(ed.text, mut ed.carets)
+}
+
+/// Collapses all carets down to a single collapsed primary caret at its current `head`.
+pub fn RichEditor.collapse_carets(mut ed: RichEditor) {
+    if ed.carets.is_empty() {
+        ed.carets.push(Caret.new(0))
+        return
+    }
+    let primary: u64 = clamp_pos(ed.text, ed.carets[0].head)
+    ed.carets.clear()
+    ed.carets.push(Caret.new(primary))
+}
+
+/// Inserts `insertion` simultaneously across all carets (replacing any active selections),
+/// keeping carets sorted and offset-adjusted and updating inline marks.
+pub fn RichEditor.insert_text(mut ed: RichEditor, insertion: str) {
+    normalize_carets(ed.text, mut ed.carets)
+    let has_selection: bool = false
+    for c in ed.carets {
+        if !c.is_collapsed() {
+            has_selection = true
+            break
+        }
+    }
+    if insertion.is_empty() && !has_selection {
+        return
+    }
+
+    ed.history.push(ed.snapshot())
+
+    // Save edit ranges for mark adjustment (in ascending order).
+    let edits: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(ed.carets.len())
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(
+        ed.text.len() + insertion.len() * ed.carets.len()
+    )
+    let new_carets: Vec<Caret> = Vec.with_capacity<Caret>(ed.carets.len())
+    let cursor: u64 = 0
+    let text_len: u64 = ed.text.len()
+
+    for c in ed.carets {
+        let (s, e) = c.selection_range()
+        edits.push((s, e))
+        let prefix: view str = ed.text[cursor..s]
+        buf.push_str(prefix)
+        buf.push_str(insertion)
+        new_carets.push(Caret.new(buf.len()))
+        cursor = e
+    }
+    let tail: view str = ed.text[cursor..text_len]
+    buf.push_str(tail)
+
+    let ins_len: u64 = insertion.len()
+    let ei: u64 = edits.len()
+    while ei > 0 {
+        ei = ei - 1
+        let (s, e) = edits[ei]
+        adjust_marks_for_edit(mut ed.marks, s, e, ins_len)
+    }
+
+    ed.text = try {
+        buf.to_str()?
+    } catch {
+        std.Malformed { .. } => ed.text
+    }
+    ed.carets = move new_carets
+    ed.display.total_lines = count_lines(ed.text)
+}
+
+/// Deletes the selected range (or one UTF-8 scalar before each collapsed caret)
+/// simultaneously across all carets.
+pub fn RichEditor.backspace(mut ed: RichEditor) {
+    normalize_carets(ed.text, mut ed.carets)
+
+    // Compute per-caret delete ranges in ascending order.
+    let raw_ranges: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(ed.carets.len())
+    let any_change: bool = false
+    for c in ed.carets {
+        let (s, e) = c.selection_range()
+        if s < e {
+            raw_ranges.push((s, e))
+            any_change = true
+        } else if s > 0 {
+            let prev_char: u64 = std.text.char_start_before(ed.text, s)
+            raw_ranges.push((prev_char, s))
+            any_change = true
+        } else {
+            raw_ranges.push((0, 0))
+        }
+    }
+    if !any_change {
+        return
+    }
+
+    ed.history.push(ed.snapshot())
+
+    // Merge overlapping delete ranges.
+    let merged: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(raw_ranges.len())
+    for r in move raw_ranges {
+        if merged.is_empty() {
+            merged.push(r)
+            continue
+        }
+        let last_idx: u64 = merged.len() - 1
+        let (ls, le) = merged[last_idx]
+        if r.0 <= le && (ls < le || r.0 < r.1 || r.0 == ls) {
+            let ns: u64 = if ls < r.0 { ls } else { r.0 }
+            let ne: u64 = if le > r.1 { le } else { r.1 }
+            merged[last_idx] = (ns, ne)
+        } else {
+            merged.push(r)
+        }
+    }
+
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ed.text.len())
+    let new_carets: Vec<Caret> = Vec.with_capacity<Caret>(merged.len())
+    let cursor: u64 = 0
+    let text_len: u64 = ed.text.len()
+
+    for r in merged {
+        let prefix: view str = ed.text[cursor..r.0]
+        buf.push_str(prefix)
+        new_carets.push(Caret.new(buf.len()))
+        cursor = r.1
+    }
+    let tail: view str = ed.text[cursor..text_len]
+    buf.push_str(tail)
+
+    let ei: u64 = merged.len()
+    while ei > 0 {
+        ei = ei - 1
+        let r: (u64, u64) = merged[ei]
+        if r.0 < r.1 {
+            adjust_marks_for_edit(mut ed.marks, r.0, r.1, 0)
+        }
+    }
+
+    ed.text = try {
+        buf.to_str()?
+    } catch {
+        std.Malformed { .. } => ed.text
+    }
+    ed.carets = move new_carets
+    ed.display.total_lines = count_lines(ed.text)
+}
+
+/// Undoes the most recent edit. Returns `true` if state changed.
+pub fn RichEditor.undo(mut ed: RichEditor) -> bool {
+    let .Some(prev) = ed.history.undo(ed.snapshot()) else {
+        return false
+    }
+    ed.restore(move prev)
+    true
+}
+
+/// Redoes the most recently undone edit. Returns `true` if state changed.
+pub fn RichEditor.redo(mut ed: RichEditor) -> bool {
+    let .Some(next) = ed.history.redo(ed.snapshot()) else {
+        return false
+    }
+    ed.restore(move next)
+    true
+}
+
+/// Adds an inline `TextMark`, clamping offsets to valid UTF-8 boundaries.
+pub fn RichEditor.add_mark(mut ed: RichEditor, start: u64, end: u64, kind: TextMarkKind, move tag: str) {
+    let s: u64 = clamp_pos(ed.text, start)
+    let e: u64 = clamp_pos(ed.text, end)
+    let mark: TextMark = TextMark.new(s, e, kind, move tag)
+    if mark.start < mark.end {
+        ed.marks.push(move mark)
+    }
+}
+
+/// Returns all non-overlapping `(start, end)` byte ranges matching `needle`.
+pub fn RichEditor.find_all(ed: RichEditor, needle: str) -> Vec<(u64, u64)> {
+    let matches: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    if needle.is_empty() {
+        return matches
+    }
+    let nlen: u64 = needle.len()
+    let pos: u64 = 0
+    while pos <= ed.text.len() {
+        let found: u64 = try {
+            std.text.find_from(ed.text, needle, pos)?
+        } catch {
+            NotFound => break
+        }
+        matches.push((found, found + nlen))
+        pos = found + nlen
+    }
+    matches
+}
+
+/// Replaces all non-overlapping occurrences of `needle` with `replacement`.
+/// Adjusts carets and inline marks and returns the number of replacements made.
+pub fn RichEditor.replace_all(mut ed: RichEditor, needle: str, replacement: str) -> u64 {
+    let matches: Vec<(u64, u64)> = ed.find_all(needle)
+    if matches.is_empty() {
+        return 0
+    }
+    let count: u64 = matches.len()
+    ed.history.push(ed.snapshot())
+
+    let rep_len: u64 = replacement.len()
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ed.text.len())
+    let cursor: u64 = 0
+    let text_len: u64 = ed.text.len()
+
+    for m in matches {
+        let prefix: view str = ed.text[cursor..m.0]
+        buf.push_str(prefix)
+        buf.push_str(replacement)
+        cursor = m.1
+    }
+    let tail: view str = ed.text[cursor..text_len]
+    buf.push_str(tail)
+
+    let ei: u64 = matches.len()
+    while ei > 0 {
+        ei = ei - 1
+        let m: (u64, u64) = matches[ei]
+        adjust_marks_for_edit(mut ed.marks, m.0, m.1, rep_len)
+        for ci in 0..ed.carets.len() {
+            let na: u64 = shift_pos_for_edit(ed.carets[ci].anchor, m.0, m.1, rep_len)
+            let nh: u64 = shift_pos_for_edit(ed.carets[ci].head, m.0, m.1, rep_len)
+            ed.carets[ci] = Caret { anchor: na, head: nh }
+        }
+    }
+
+    ed.text = try {
+        buf.to_str()?
+    } catch {
+        std.Malformed { .. } => ed.text
+    }
+    normalize_carets(ed.text, mut ed.carets)
+    ed.display.total_lines = count_lines(ed.text)
+    count
+}
+
+/// Registers a fold region spanning logical lines `start_line..=end_line`.
+pub fn RichEditor.add_fold(mut ed: RichEditor, start_line: u64, end_line: u64, collapsed: bool) {
+    ed.display.add_fold(start_line, end_line, collapsed)
+}
+
+/// Toggles the fold region starting at `start_line`. Returns `true` if found.
+pub fn RichEditor.toggle_fold(mut ed: RichEditor, start_line: u64) -> bool {
+    ed.display.toggle_fold(start_line)
+}
+
+/// Enables or disables secure password masking mode.
+pub fn RichEditor.set_secure_mode(mut ed: RichEditor, enabled: bool) {
+    ed.secure_mode = enabled
+}
+
+/// Sets the mask glyph used by `masked_display()` in secure mode.
+pub fn RichEditor.set_mask_char(mut ed: RichEditor, move ch: str) {
+    ed.mask_char = move ch
+}
+
+/// Returns the displayed text: masked with `mask_char` per grapheme cluster when
+/// `secure_mode` is enabled, or an owned copy of the raw text otherwise.
+pub fn RichEditor.masked_display(ed: RichEditor) -> str {
+    if !ed.secure_mode {
+        return ed.text.clone()
+    }
+    let count: u64 = std.text.grapheme_count(ed.text)
+    std.text.repeat(ed.mask_char, count)
+}

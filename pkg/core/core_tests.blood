@@ -1,0 +1,370 @@
+namespace bloodstained_core
+
+@derive(Copy, Eq, Show)
+enum DemoEffect {
+    Load { id: u64 },
+    Save { id: u64 },
+    Beep,
+}
+
+test "seq monotonic and attempt fencing" {
+    let seq = Seq.new()
+    assert seq.current() == 0u64
+    assert !seq.current_attempt().is_valid()
+    assert !seq.is_current(Attempt.none())
+    assert !Attempt.none().matches(Attempt.none())
+    assert !Attempt.none().is_current(seq)
+
+    let a1 = seq.next()
+    assert a1.value() == 1u64
+    assert a1.is_valid()
+    assert a1.is_current(seq)
+    assert seq.is_current(a1)
+    assert a1.matches(seq.current_attempt())
+
+    let a2 = seq.next()
+    assert a2.value() == 2u64
+    assert !a1.is_current(seq)
+    assert !seq.is_current(a1)
+    assert !a1.matches(a2)
+    assert a2.is_current(seq)
+    assert a2.matches(Attempt.from_u64(2u64))
+
+    let raw = seq.advance()
+    assert raw == 3u64
+    assert seq.current() == 3u64
+    assert !a2.is_current(seq)
+}
+
+test "effects growable push index drain" {
+    let q: Effects<DemoEffect> = Effects.new()
+    assert q.is_empty()
+    assert q.len() == 0u64
+    assert q.max_len() is .None
+    assert !q.is_full()
+
+    q.push(.Load { id: 10u64 })
+    q.push(.Save { id: 20u64 })
+    q.push(.Beep)
+    assert !q.is_empty()
+    assert q.len() == 3u64
+    assert q.dropped() == 0u64
+
+    assert q.get_view(0u64) is .Some(.Load { id: 10u64 })
+    assert q.get_view(1u64) is .Some(.Save { id: 20u64 })
+    assert q.get_view(2u64) is .Some(.Beep)
+    assert q.get_view(3u64) is .None
+    assert (try { q.get(1u64)? } catch { NotFound => .Beep }) == .Save { id: 20u64 }
+
+    let drained = q.drain()
+    assert q.is_empty()
+    assert q.len() == 0u64
+    assert drained.len() == 3u64
+    assert drained[0] == .Load { id: 10u64 }
+    assert drained[1] == .Save { id: 20u64 }
+    assert drained[2] == .Beep
+}
+
+test "effects bounded drops overflow and extend" {
+    let q: Effects<u64> = Effects.bounded(2u64)
+    assert q.max_len() is .Some(2u64)
+    assert q.try_push(1u64)
+    assert q.try_push(2u64)
+    assert q.is_full()
+    assert !q.try_push(3u64)
+    assert q.dropped() == 1u64
+    q.push(4u64)
+    assert q.dropped() == 2u64
+    assert q.len() == 2u64
+
+    let more: Effects<u64> = Effects.new()
+    more.push(99u64)
+    q.extend(move more)
+    assert q.len() == 2u64
+    assert q.dropped() == 3u64
+
+    let drained = q.drain()
+    assert drained == [1u64, 2u64]
+    assert q.dropped() == 0u64
+    assert !q.is_full()
+}
+
+test "effects clear and state machine step" {
+    let q: Effects<str> = Effects.with_capacity(4u64)
+    q.push("alpha")
+    q.push("beta")
+    q.clear()
+    assert q.is_empty()
+    assert q.items_view().len() == 0u64
+
+    // Simulate explicit step returning Effects<DemoEffect>
+    let emitted: Effects<DemoEffect> = {
+        let out: Effects<DemoEffect> = Effects.new()
+        out.push(.Load { id: 42u64 })
+        out
+    }
+    assert emitted.len() == 1u64
+    assert emitted.items_view()[0] == .Load { id: 42u64 }
+}
+
+test "latest wins superseding and stale reply rejection" {
+    let latest: Latest<str> = Latest.new()
+    assert !latest.is_pending()
+    assert latest.value() is .None
+    assert latest.rev() == 0u64
+    assert latest.query_rev() == 0u64
+    assert latest.accepted_query_rev() is .None
+    assert !latest.accept(Attempt.none(), "bad")
+
+    let a1 = latest.begin_query(1u64)
+    assert latest.is_pending()
+    assert latest.pending_attempt().matches(a1)
+    assert latest.query_rev() == 1u64
+
+    // Supersede a1 with a2 before a1 returns
+    let a2 = latest.begin_query(2u64)
+    assert latest.is_pending()
+    assert latest.query_rev() == 2u64
+
+    // Stale reply rejected; still pending for a2
+    assert !latest.accept(a1, "stale-1")
+    assert latest.is_pending()
+    assert latest.value() is .None
+    assert latest.rev() == 0u64
+
+    // Current reply accepted
+    assert latest.accept(a2, "fresh-2")
+    assert !latest.is_pending()
+    assert latest.value() is .Some("fresh-2")
+    assert latest.value_cloned() is .Some("fresh-2")
+    assert latest.accepted_query_rev() is .Some(2u64)
+    assert latest.rev() == 1u64
+
+    // Duplicate delivery rejected
+    assert !latest.accept(a2, "dup-2")
+    assert latest.rev() == 1u64
+    assert latest.value() is .Some("fresh-2")
+
+    // Cancel invalidates in-flight token while keeping previous value
+    let a3 = latest.begin_query(3u64)
+    assert latest.is_pending()
+    latest.cancel()
+    assert !latest.is_pending()
+    assert !latest.accept(a3, "late-3")
+    assert latest.value() is .Some("fresh-2")
+    assert latest.accepted_query_rev() is .Some(2u64)
+
+    // Take moves value out
+    let taken = latest.take_value()
+    assert taken is .Some("fresh-2")
+    assert latest.value() is .None
+    assert latest.accepted_query_rev() is .None
+}
+
+test "latest clear invalidates pending and drops value" {
+    let latest: Latest<u64> = Latest.new()
+    let a1 = latest.begin_query(10u64)
+    assert latest.accept(a1, 100u64)
+    let a2 = latest.begin_query(11u64)
+    latest.clear()
+    assert !latest.is_pending()
+    assert latest.value() is .None
+    assert !latest.accept(a2, 200u64)
+    assert latest.rev() == 2u64
+}
+
+test "live latch revision counter" {
+    let live: Live<str> = Live.new("initial")
+    assert live.get() == "initial"
+    assert live.get_cloned() == "initial"
+    assert live.rev() == 0u64
+    assert !live.is_newer_than(0u64)
+
+    // Setting equal value does not bump rev
+    assert !live.set("initial")
+    assert live.rev() == 0u64
+
+    // Setting different value bumps rev
+    assert live.set("updated")
+    assert live.get() == "updated"
+    assert live.rev() == 1u64
+    assert live.is_newer_than(0u64)
+    assert !live.is_newer_than(1u64)
+
+    // Force bumps even when equal
+    live.set_force("updated")
+    assert live.rev() == 2u64
+    assert live.is_newer_than(1u64)
+}
+
+test "debouncer timing reschedule cancel and overflow" {
+    let d = Debouncer.new()
+    assert !d.is_pending()
+    assert d.deadline_ms() is .None
+    assert d.remaining_ms(100u64) is .None
+    assert !d.poll(100u64)
+
+    // Trigger at 100ms with 250ms delay -> due at 350ms
+    d.trigger(100u64, 250u64)
+    assert d.is_pending()
+    assert d.deadline_ms() is .Some(350u64)
+    assert d.remaining_ms(100u64) is .Some(250u64)
+    assert !d.poll(349u64)
+    assert d.is_pending()
+
+    // Reschedule at 200ms with 250ms delay -> due at 450ms
+    d.trigger(200u64, 250u64)
+    assert d.deadline_ms() is .Some(450u64)
+    assert !d.poll(350u64)
+    assert d.remaining_ms(400u64) is .Some(50u64)
+    assert d.remaining_ms(500u64) is .Some(0u64)
+
+    // Fires once and disarms
+    assert d.poll(450u64)
+    assert !d.is_pending()
+    assert !d.poll(500u64)
+
+    // Zero delay fires immediately at now_ms
+    d.trigger(10u64, 0u64)
+    assert d.poll(10u64)
+
+    // Cancel disarms
+    d.trigger(10u64, 50u64)
+    d.cancel()
+    assert !d.is_pending()
+    assert !d.poll(1000u64)
+
+    // Saturating add avoids overflow trap
+    d.trigger(18446744073709551600u64, 100u64)
+    assert d.deadline_ms() is .Some(18446744073709551615u64)
+    assert d.poll(18446744073709551615u64)
+}
+
+test "prefs typed get set remove and json round-trip" {
+    let p = Prefs.new()
+    assert p.is_empty()
+    assert p.len() == 0u64
+    assert p.get_str("missing") is .None
+    assert p.get_bool("missing") is .None
+    assert p.get_i64("missing") is .None
+    assert p.get_f64("missing") is .None
+
+    p.set_str("theme", "obsidian")
+    p.set_bool("vim_mode", true)
+    p.set_i64("font_size", -14i64)
+    p.set_f64("zoom", 1.25f64)
+    assert p.len() == 4u64
+    assert !p.is_empty()
+    assert p.contains("theme")
+
+    // Type mismatch returns None
+    assert p.get_bool("theme") is .None
+    assert p.get_i64("theme") is .None
+    assert p.get_str("vim_mode") is .None
+    assert p.get_i64("zoom") is .None
+
+    assert p.get_str("theme") is .Some("obsidian")
+    assert p.get_str_view("theme") is .Some("obsidian")
+    assert p.get_bool("vim_mode") is .Some(true)
+    assert p.get_i64("font_size") is .Some(-14i64)
+    assert p.get_f64("zoom") == .Some(1.25f64)
+
+    let encoded = p.to_json()
+    let decoded = try { Prefs.from_json(encoded)? } catch { std.json.Bad { .. } => Prefs.new() }
+    assert decoded.len() == 4u64
+    assert decoded.get_str("theme") is .Some("obsidian")
+    assert decoded.get_bool("vim_mode") is .Some(true)
+    assert decoded.get_i64("font_size") is .Some(-14i64)
+    assert decoded.get_f64("zoom") == .Some(1.25f64)
+
+    // Remove
+    assert decoded.remove("vim_mode")
+    assert !decoded.remove("vim_mode")
+    assert decoded.len() == 3u64
+    assert !decoded.contains("vim_mode")
+
+    // Overwrite keeps latest value
+    decoded.set_str("theme", "slate")
+    assert decoded.get_str("theme") is .Some("slate")
+
+    decoded.clear()
+    assert decoded.is_empty()
+    assert decoded.to_json() == "{}"
+}
+
+test "prefs from_json rejects non-object and invalid json" {
+    let bad_array = try {
+        let _ = Prefs.from_json("[1, 2, 3]")?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+    }
+    assert bad_array
+
+    let bad_str = try {
+        let _ = Prefs.from_json("\"hello\"")?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+    }
+    assert bad_str
+
+    let bad_syntax = try {
+        let _ = Prefs.from_json("{oops")?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+    }
+    assert bad_syntax
+
+    // Escaped strings round-trip cleanly
+    let p = Prefs.new()
+    p.set_str("quote", "hi \"blood\"\nline\\2")
+    let rt = try { Prefs.from_json(p.to_json())? } catch { std.json.Bad { .. } => Prefs.new() }
+    assert rt.get_str("quote") is .Some("hi \"blood\"\nline\\2")
+
+    // Duplicate keys keep last value
+    let dup = try { Prefs.from_json("{\"a\":1,\"a\":2}")? } catch { std.json.Bad { .. } => Prefs.new() }
+    assert dup.get_i64("a") is .Some(2i64)
+}
+
+test "app_dirs resolves macos linux windows and xdg" {
+    let mac = AppDirs.resolve("BloodRune", "/Users/ada", "macOS")
+    assert mac.app_name == "BloodRune"
+    assert mac.config_dir == "/Users/ada/Library/Application Support/BloodRune"
+    assert mac.data_dir == "/Users/ada/Library/Application Support/BloodRune"
+    assert mac.cache_dir == "/Users/ada/Library/Caches/BloodRune"
+    assert mac.config_file("prefs.json") == "/Users/ada/Library/Application Support/BloodRune/prefs.json"
+
+    // Trailing slash trimmed cleanly
+    let mac_slash = AppDirs.resolve("App", "/Users/ada/", "darwin")
+    assert mac_slash.config_dir == "/Users/ada/Library/Application Support/App"
+
+    let linux = AppDirs.resolve("bloodrune", "/home/ada", "linux")
+    assert linux.config_dir == "/home/ada/.config/bloodrune"
+    assert linux.data_dir == "/home/ada/.local/share/bloodrune"
+    assert linux.cache_dir == "/home/ada/.cache/bloodrune"
+    assert linux.data_file("state.db") == "/home/ada/.local/share/bloodrune/state.db"
+
+    let xdg = AppDirs.resolve_xdg(
+        "bloodrune",
+        "/home/ada",
+        "linux",
+        .Some("/etc/custom-cfg"),
+        .Some(""),
+        .None,
+    )
+    assert xdg.config_dir == "/etc/custom-cfg/bloodrune"
+    assert xdg.data_dir == "/home/ada/.local/share/bloodrune"
+    assert xdg.cache_dir == "/home/ada/.cache/bloodrune"
+
+    let win = AppDirs.resolve("BloodRune", "C:\\Users\\Ada\\", "Windows")
+    assert win.config_dir == "C:\\Users\\Ada\\AppData\\Roaming\\BloodRune"
+    assert win.data_dir == "C:\\Users\\Ada\\AppData\\Roaming\\BloodRune"
+    assert win.cache_dir == "C:\\Users\\Ada\\AppData\\Local\\BloodRune\\Cache"
+    assert win.cache_file("index.bin") == "C:\\Users\\Ada\\AppData\\Local\\BloodRune\\Cache\\index.bin"
+
+    // macOS ignores XDG overrides
+    let mac_xdg = AppDirs.resolve_xdg("App", "/Users/ada", "macos", .Some("/tmp/x"), .Some("/tmp/y"), .Some("/tmp/z"))
+    assert mac_xdg.config_dir == "/Users/ada/Library/Application Support/App"
+}

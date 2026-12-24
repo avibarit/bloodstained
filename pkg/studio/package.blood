@@ -1,0 +1,19 @@
+Package {
+    name: "bloodstained_studio"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "md", source: .Blood }
+        Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_unified", "blood_diff_patch", "blood_diff_lines", "blood_edit_find", "blood_edit_replace", "blood_differ_new", "blood_differ_lines", "blood_differ_unified", "blood_differ_free"] }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "ansi", source: .Blood }
+        Dep { name: "mermaid", source: .Blood }
+        Dep { name: "math.tex", source: .Blood }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "bloodstained_core", source: .Path { path: "../core" } }
+        Dep { name: "bloodstained_themes", source: .Path { path: "../themes" } }
+        Dep { name: "bloodstained_headless", source: .Path { path: "../headless" } }
+        Dep { name: "bloodstained_kit", source: .Path { path: "../kit" }, caps: [.Fs] }
+        Dep { name: "bloodstained_edit", source: .Path { path: "../edit" } }
+    ]
+}

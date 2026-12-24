@@ -1,0 +1,374 @@
+namespace bloodstained_headless
+
+/// Generic navigation history stack (`entries[0]` is the root).
+pub struct NavStack<T> {
+    pub entries: Vec<T>,
+}
+
+pub fn NavStack.new<T>() -> NavStack<T> {
+    NavStack { entries: Vec.new<T>() }
+}
+
+pub fn NavStack.with_root<T>(move root: T) -> NavStack<T> {
+    let entries = Vec.new<T>()
+    entries.push(move root)
+    NavStack { entries }
+}
+
+pub fn NavStack.len<T: ?Discard>(nav: NavStack<T>) -> u64 {
+    nav.entries.len()
+}
+
+pub fn NavStack.can_go_back<T: ?Discard>(nav: NavStack<T>) -> bool {
+    nav.entries.len() > 1
+}
+
+pub fn NavStack.push<T: ?Discard>(mut nav: NavStack<T>, move item: T) {
+    nav.entries.push(move item)
+}
+
+/// Pops the top entry when `can_go_back()` is true, preserving the root entry.
+pub fn NavStack.pop<T: ?Discard>(mut nav: NavStack<T>) -> Option<T> {
+    if nav.entries.len() <= 1 {
+        return .None
+    }
+    try { .Some(nav.entries.pop()?) } catch { std.NotFound { .. } => .None }
+}
+
+/// Replaces the top entry in place (or pushes if empty).
+pub fn NavStack.replace<T>(mut nav: NavStack<T>, move item: T) {
+    if !nav.entries.is_empty() {
+        let _ = try { nav.entries.pop()? } catch { std.NotFound { .. } => return }
+    }
+    nav.entries.push(move item)
+}
+
+/// Clears history and sets `root` as the sole entry.
+pub fn NavStack.reset<T>(mut nav: NavStack<T>, move root: T) {
+    nav.entries.clear()
+    nav.entries.push(move root)
+}
+
+pub fn NavStack.top<T>(nav: NavStack<T>) -> Option<view T> {
+    if nav.entries.is_empty() {
+        .None
+    } else {
+        nav.entries.get_view(nav.entries.len() - 1)
+    }
+}
+
+pub fn NavStack.top_cloned<T: std.Clone>(nav: NavStack<T>) -> Option<T> {
+    if nav.entries.is_empty() {
+        .None
+    } else {
+        nav.entries.get_cloned(nav.entries.len() - 1)
+    }
+}
+
+/// Reorderable, closable tab strip state with active-index preservation.
+pub struct TabStripState {
+    pub tabs: Vec<str>,
+    pub active: u64,
+}
+
+pub fn TabStripState.empty() -> TabStripState {
+    TabStripState { tabs: Vec.new<str>(), active: 0 }
+}
+
+pub fn TabStripState.new(move tabs: Vec<str>) -> TabStripState {
+    TabStripState { tabs, active: 0 }
+}
+
+pub fn TabStripState.len(ts: TabStripState) -> u64 {
+    ts.tabs.len()
+}
+
+pub fn TabStripState.is_empty(ts: TabStripState) -> bool {
+    ts.tabs.is_empty()
+}
+
+pub fn TabStripState.add_tab(mut ts: TabStripState, move label: str) -> u64 {
+    let idx = ts.tabs.len()
+    ts.tabs.push(move label)
+    idx
+}
+
+pub fn TabStripState.select(mut ts: TabStripState, idx: u64) -> u64 {
+    if ts.tabs.is_empty() {
+        ts.active = 0
+    } else if idx >= ts.tabs.len() {
+        ts.active = ts.tabs.len() - 1
+    } else {
+        ts.active = idx
+    }
+    ts.active
+}
+
+/// Closes tab at `idx`, returning its label and adjusting `active` so it tracks
+/// the same logical tab (or clamps to the last remaining tab).
+pub fn TabStripState.close(mut ts: TabStripState, idx: u64) -> Option<str> {
+    if idx >= ts.tabs.len() {
+        return .None
+    }
+    let removed = try { ts.tabs.remove(idx)? } catch { std.NotFound { .. } => return .None }
+    if ts.tabs.is_empty() {
+        ts.active = 0
+    } else if idx < ts.active {
+        ts.active = ts.active - 1
+    } else if ts.active >= ts.tabs.len() {
+        ts.active = ts.tabs.len() - 1
+    }
+    .Some(removed)
+}
+
+/// Moves a tab from `from` to `to`, keeping `active` attached to the same logical tab.
+pub fn TabStripState.move_tab(mut ts: TabStripState, from: u64, to: u64) -> bool {
+    let count = ts.tabs.len()
+    if from >= count || to >= count {
+        return false
+    }
+    if from == to {
+        return true
+    }
+    let moved = try { ts.tabs.remove(from)? } catch { std.NotFound { .. } => return false }
+    try { ts.tabs.insert(to, move moved)? } catch { std.NotFound { .. } => return false }
+    if ts.active == from {
+        ts.active = to
+    } else if from < ts.active && ts.active <= to {
+        ts.active = ts.active - 1
+    } else if to <= ts.active && ts.active < from {
+        ts.active = ts.active + 1
+    }
+    true
+}
+
+pub fn TabStripState.next_tab(mut ts: TabStripState) -> u64 {
+    if ts.tabs.is_empty() {
+        ts.active = 0
+        return 0
+    }
+    ts.active = if ts.active + 1 >= ts.tabs.len() { 0 } else { ts.active + 1 }
+    ts.active
+}
+
+pub fn TabStripState.prev_tab(mut ts: TabStripState) -> u64 {
+    if ts.tabs.is_empty() {
+        ts.active = 0
+        return 0
+    }
+    let cur = if ts.active >= ts.tabs.len() { ts.tabs.len() - 1 } else { ts.active }
+    ts.active = if cur == 0 { ts.tabs.len() - 1 } else { cur - 1 }
+    ts.active
+}
+
+pub fn TabStripState.active_label(ts: TabStripState) -> Option<view str> {
+    ts.tabs.get_view(ts.active)
+}
+
+/// Headless data table state: sorting, row selection, and pagination.
+@derive(Copy, Eq)
+pub struct TableState {
+    pub sort_col: Option<u64>,
+    pub sort_asc: bool,
+    pub selected_row: Option<u64>,
+    pub page: u64,
+    pub page_size: u64,
+}
+
+pub fn TableState.new(page_size: u64) -> TableState {
+    let ps = if page_size == 0 { 10 } else { page_size }
+    TableState {
+        sort_col: .None,
+        sort_asc: true,
+        selected_row: .None,
+        page: 0,
+        page_size: ps,
+    }
+}
+
+/// Two-state column sort toggle: selecting a new column sorts ascending;
+/// toggling the current column flips between ascending and descending.
+pub fn TableState.toggle_sort(mut tbl: TableState, col: u64) {
+    if tbl.sort_col is .Some(c) && c == col {
+        tbl.sort_asc = !tbl.sort_asc
+    } else {
+        tbl.sort_col = .Some(col)
+        tbl.sort_asc = true
+    }
+}
+
+/// Three-state column sort cycle: None -> Asc -> Desc -> None.
+pub fn TableState.cycle_sort(mut tbl: TableState, col: u64) {
+    if tbl.sort_col is .Some(c) && c == col {
+        if tbl.sort_asc {
+            tbl.sort_asc = false
+        } else {
+            tbl.sort_col = .None
+            tbl.sort_asc = true
+        }
+    } else {
+        tbl.sort_col = .Some(col)
+        tbl.sort_asc = true
+    }
+}
+
+pub fn TableState.clear_sort(mut tbl: TableState) {
+    tbl.sort_col = .None
+    tbl.sort_asc = true
+}
+
+pub fn TableState.select_row(mut tbl: TableState, row: Option<u64>) {
+    tbl.selected_row = row
+}
+
+pub fn TableState.total_pages(tbl: TableState, row_count: u64) -> u64 {
+    if row_count == 0 {
+        return 0
+    }
+    let ps = if tbl.page_size == 0 { 1 } else { tbl.page_size }
+    ((row_count - 1) / ps) + 1
+}
+
+pub fn TableState.set_page(mut tbl: TableState, page: u64, row_count: u64) -> u64 {
+    let pages = tbl.total_pages(row_count)
+    if pages == 0 {
+        tbl.page = 0
+    } else if page >= pages {
+        tbl.page = pages - 1
+    } else {
+        tbl.page = page
+    }
+    tbl.page
+}
+
+pub fn TableState.next_page(mut tbl: TableState, row_count: u64) -> u64 {
+    tbl.set_page(tbl.page + 1, row_count)
+}
+
+pub fn TableState.prev_page(mut tbl: TableState) -> u64 {
+    if tbl.page > 0 {
+        tbl.page = tbl.page - 1
+    }
+    tbl.page
+}
+
+/// Returns the half-open `[start, end)` row indices for the current page.
+pub fn TableState.page_range(tbl: TableState, row_count: u64) -> (u64, u64) {
+    if row_count == 0 {
+        return (0, 0)
+    }
+    let ps = if tbl.page_size == 0 { 1 } else { tbl.page_size }
+    let pages = tbl.total_pages(row_count)
+    let p = if tbl.page >= pages { pages - 1 } else { tbl.page }
+    let start = p * ps
+    let rem = row_count - start
+    let end = start + (if rem < ps { rem } else { ps })
+    (start, end)
+}
+
+/// Headless tree expansion and selection state.
+pub struct TreeState {
+    pub expanded: Vec<u64>,
+    pub selected: Option<u64>,
+}
+
+pub fn TreeState.new() -> TreeState {
+    TreeState {
+        expanded: Vec.new<u64>(),
+        selected: .None,
+    }
+}
+
+pub fn TreeState.is_expanded(tree: TreeState, id: u64) -> bool {
+    tree.expanded.contains(id)
+}
+
+pub fn TreeState.expand(mut tree: TreeState, id: u64) {
+    if !tree.expanded.contains(id) {
+        tree.expanded.push(id)
+    }
+}
+
+pub fn TreeState.collapse(mut tree: TreeState, id: u64) -> bool {
+    let idx: Option<u64> = loop (i: u64 = 0) {
+        if i >= tree.expanded.len() { break .None }
+        if tree.expanded[i] == id { break .Some(i) }
+        continue(i + 1)
+    }
+    if idx is .Some(i) {
+        let _ = try { tree.expanded.remove(i)? } catch { std.NotFound { .. } => return false }
+        true
+    } else {
+        false
+    }
+}
+
+/// Toggles expansion of `id`. Returns the new expanded state.
+pub fn TreeState.toggle_expand(mut tree: TreeState, id: u64) -> bool {
+    if tree.is_expanded(id) {
+        let _ = tree.collapse(id)
+        false
+    } else {
+        tree.expand(id)
+        true
+    }
+}
+
+pub fn TreeState.select(mut tree: TreeState, id: Option<u64>) {
+    tree.selected = id
+}
+
+pub fn TreeState.collapse_all(mut tree: TreeState) {
+    tree.expanded.clear()
+}
+
+/// Headless combobox/autocomplete state: popup visibility, query text, and active index.
+pub struct ComboboxState {
+    pub open: bool,
+    pub query: str,
+    pub active_idx: u64,
+}
+
+pub fn ComboboxState.new() -> ComboboxState {
+    ComboboxState {
+        open: false,
+        query: "",
+        active_idx: 0,
+    }
+}
+
+pub fn ComboboxState.open_popup(mut cb: ComboboxState) {
+    cb.open = true
+}
+
+pub fn ComboboxState.close_popup(mut cb: ComboboxState) {
+    cb.open = false
+    cb.active_idx = 0
+}
+
+pub fn ComboboxState.set_query(mut cb: ComboboxState, move query: str) {
+    cb.query = query
+    cb.active_idx = 0
+    cb.open = true
+}
+
+pub fn ComboboxState.move_next(mut cb: ComboboxState, count: u64) -> u64 {
+    if count == 0 {
+        cb.active_idx = 0
+        return 0
+    }
+    cb.open = true
+    cb.active_idx = if cb.active_idx + 1 >= count { 0 } else { cb.active_idx + 1 }
+    cb.active_idx
+}
+
+pub fn ComboboxState.move_prev(mut cb: ComboboxState, count: u64) -> u64 {
+    if count == 0 {
+        cb.active_idx = 0
+        return 0
+    }
+    cb.open = true
+    let cur = if cb.active_idx >= count { count - 1 } else { cb.active_idx }
+    cb.active_idx = if cur == 0 { count - 1 } else { cur - 1 }
+    cb.active_idx
+}

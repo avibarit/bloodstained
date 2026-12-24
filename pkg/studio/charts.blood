@@ -1,0 +1,319 @@
+namespace bloodstained_studio
+
+priv const CHART_TAU: f32 = 6.283185307179586
+
+/// One named data series plotted by `draw_bar_chart` or `draw_line_chart`.
+pub struct ChartSeries {
+    pub label: str,
+    pub values: Vec<f32>,
+    pub color: ui.Color,
+}
+
+/// Constructs a new `ChartSeries`.
+pub fn ChartSeries.new(move label: str, move values: Vec<f32>, color: ui.Color) -> ChartSeries {
+    ChartSeries { label, values, color }
+}
+
+priv fn chart_max_points(series: [ChartSeries], categories: [str]) -> u64 {
+    let n: u64 = categories.len
+    for s in series {
+        if s.values.len() > n {
+            n = s.values.len()
+        }
+    }
+    n
+}
+
+priv fn chart_value_bounds(series: [ChartSeries]) -> (f32, f32) {
+    let lo: f32 = 0.0
+    let hi: f32 = 0.0
+    let found: bool = false
+    for s in series {
+        for v in s.values {
+            if !std.f32.is_finite(v) {
+                continue
+            }
+            if !found {
+                lo = if v < 0.0 { v } else { 0.0 }
+                hi = if v > 0.0 { v } else { 1.0 }
+                found = true
+            } else {
+                if v < lo { lo = v }
+                if v > hi { hi = v }
+            }
+        }
+    }
+    if !found || hi <= lo {
+        return (0.0, 1.0)
+    }
+    (lo, hi * 1.1)
+}
+
+priv fn paint_filled_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    if w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let p0 = ui.canvas.Pt.new(x, y)
+    let p1 = ui.canvas.Pt.new(x + w, y)
+    let p2 = ui.canvas.Pt.new(x + w, y + h)
+    let p3 = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(p0, p1, p2, color, 0u32)
+    c.tri_solid(p0, p2, p3, color, 0u32)
+}
+
+priv fn paint_filled_dot(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, color: ui.Color) {
+    if r <= 0.0 {
+        return
+    }
+    let segs: u32 = 12u32
+    let center = ui.canvas.Pt.new(cx, cy)
+    for i in 0u32..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * CHART_TAU
+        let a1 = ((i + 1u32).to_f32() / segs.to_f32()) * CHART_TAU
+        let p0 = ui.canvas.Pt.new(cx + std.f32.cos(a0) * r, cy + std.f32.sin(a0) * r)
+        let p1 = ui.canvas.Pt.new(cx + std.f32.cos(a1) * r, cy + std.f32.sin(a1) * r)
+        c.tri_solid(center, p0, p1, color, 0u32)
+    }
+}
+
+priv fn paint_chart_grid(
+    mut c: ui.canvas.Ctx,
+    pad_l: f32,
+    pad_t: f32,
+    plot_w: f32,
+    plot_h: f32,
+    grid_col: ui.Color,
+    axis_col: ui.Color,
+) {
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: grid_col, caps: 0u32 }
+    let axis_st = ui.canvas.StrokeStyle { width: 1.25, ink: axis_col, caps: 0u32 }
+    let rows: u32 = 4u32
+    for i in 0u32..=rows {
+        let frac = i.to_f32() / rows.to_f32()
+        let y = pad_t + plot_h * frac
+        let st = if i == rows { axis_st } else { grid_st }
+        c.line(ui.canvas.Pt.new(pad_l, y), ui.canvas.Pt.new(pad_l + plot_w, y), st)
+    }
+    c.line(ui.canvas.Pt.new(pad_l, pad_t), ui.canvas.Pt.new(pad_l, pad_t + plot_h), axis_st)
+}
+
+priv fn draw_chart_legend<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    series: [ChartSeries],
+    pal: bloodstained_themes.Palette,
+) {
+    if series.len == 0u64 {
+        return
+    }
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        for si in 0u64..series.len {
+            let s = series[si].view_of_label()
+            let col = series[si].color
+            let pill_st = v.style(ui.Style {
+                pad: ui.Insets.xy(8.0, 3.0),
+                radius: bloodstained_themes.R_PILL,
+                corners: ui.CornerShape.Capsule,
+                border_w: 0.75,
+                bg: .Some(bloodstained_themes.with_alpha(col, if pal.is_dark { 0.16 } else { 0.11 })),
+                border: .Some(bloodstained_themes.with_alpha(col, 0.35)),
+                ..ui.Style.plain()
+            })
+            let dot_st = v.style(ui.Style {
+                radius: bloodstained_themes.R_PILL,
+                corners: ui.CornerShape.Capsule,
+                bg: .Some(col),
+                ..ui.Style.plain()
+            })
+            v.row_ix(si, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center, style: pill_st }, |mut v| {
+                v.rect("dot", ui.Box.fixed(7.0, 7.0).with_style(dot_st))
+                v.text_box("lbl", s, .Hug, .Hug, lbl_st)
+            })
+        }
+    })
+}
+
+priv fn ChartSeries.view_of_label(s: ChartSeries) -> str {
+    s.label.clone()
+}
+
+/// Renders a crisp grouped bar chart on `ui.View.canvas_static` with horizontal gridlines,
+/// filled bars, category labels, and legend pills matching `rune-kit-core/src/chart`.
+pub fn draw_bar_chart<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    series: [ChartSeries],
+    categories: [str],
+    width: f32,
+    height: f32,
+    pal: bloodstained_themes.Palette,
+) {
+    let cw: f32 = if width > 80.0 { width } else { 360.0 }
+    let ch: f32 = if height > 60.0 { height } else { 180.0 }
+    let pad_l: f32 = 16.0
+    let pad_r: f32 = 16.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let plot_w: f32 = cw - pad_l - pad_r
+    let plot_h: f32 = ch - pad_t - pad_b
+    let n_pts: u64 = chart_max_points(series, categories)
+    let (v_min, v_max) = chart_value_bounds(series)
+    let v_span: f32 = v_max - v_min
+    let zero_frac: f32 = (0.0 - v_min) / v_span
+    let base_y: f32 = pad_t + plot_h * (1.0 - zero_frac)
+
+    let frame_st = v.style(bloodstained_themes.card_style(pal))
+    let cat_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let grid_col = pal.rule_subtle
+    let axis_col = pal.rule
+
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0, style: frame_st }, |mut v| {
+        draw_chart_legend(mut v, "legend", series, pal)
+        v.canvas_static("canvas", ui.Size { w: cw, h: ch }, |mut c| {
+            paint_chart_grid(mut c, pad_l, pad_t, plot_w, plot_h, grid_col, axis_col)
+            if n_pts == 0u64 || series.len == 0u64 {
+                return
+            }
+            let group_w: f32 = plot_w / n_pts.to_f32()
+            let inner_w: f32 = group_w * 0.76
+            let group_pad: f32 = (group_w - inner_w) * 0.5
+            let s_count: u64 = series.len
+            let bar_gap: f32 = if s_count > 1u64 { 2.0 } else { 0.0 }
+            let bar_w: f32 = std.f32.max(2.0, (inner_w - bar_gap * (s_count - 1u64).to_f32()) / s_count.to_f32())
+
+            for pi in 0u64..n_pts {
+                let gx = pad_l + pi.to_f32() * group_w + group_pad
+                for si in 0u64..s_count {
+                    let s = series[si]
+                    if pi >= s.values.len() {
+                        continue
+                    }
+                    let val = s.values[pi]
+                    if !std.f32.is_finite(val) {
+                        continue
+                    }
+                    let norm = (val - v_min) / v_span
+                    let vy = pad_t + plot_h * (1.0 - norm)
+                    let top_y = if vy < base_y { vy } else { base_y }
+                    let bh = std.f32.abs(base_y - vy)
+                    let bx = gx + si.to_f32() * (bar_w + bar_gap)
+                    paint_filled_rect(mut c, bx, top_y, bar_w, bh, s.color)
+                }
+            }
+        })
+        if categories.len > 0u64 {
+            v.row("cats", ui.Box { w: .Fixed { pt: cw }, h: .Hug, pad: ui.Insets.xy(pad_l, 0.0), align: .Center, justify: .SpaceBetween }, |mut v| {
+                for ci in 0u64..categories.len {
+                    v.text_box("cat_${ci}", categories[ci], .Hug, .Hug, cat_st)
+                }
+            })
+        }
+    })
+}
+
+/// Renders a crisp multi-series line chart on `ui.View.canvas_static` with horizontal gridlines,
+/// anti-aliased polyline segments, circular data point dots, category labels, and legend pills.
+pub fn draw_line_chart<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    series: [ChartSeries],
+    categories: [str],
+    width: f32,
+    height: f32,
+    pal: bloodstained_themes.Palette,
+) {
+    let cw: f32 = if width > 80.0 { width } else { 360.0 }
+    let ch: f32 = if height > 60.0 { height } else { 180.0 }
+    let pad_l: f32 = 16.0
+    let pad_r: f32 = 16.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+    let plot_w: f32 = cw - pad_l - pad_r
+    let plot_h: f32 = ch - pad_t - pad_b
+    let n_pts: u64 = chart_max_points(series, categories)
+    let (v_min, v_max) = chart_value_bounds(series)
+    let v_span: f32 = v_max - v_min
+
+    let frame_st = v.style(bloodstained_themes.card_style(pal))
+    let cat_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let grid_col = pal.rule_subtle
+    let axis_col = pal.rule
+    let ring_bg = pal.surface
+
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0, style: frame_st }, |mut v| {
+        draw_chart_legend(mut v, "legend", series, pal)
+        v.canvas_static("canvas", ui.Size { w: cw, h: ch }, |mut c| {
+            paint_chart_grid(mut c, pad_l, pad_t, plot_w, plot_h, grid_col, axis_col)
+            if n_pts == 0u64 || series.len == 0u64 {
+                return
+            }
+            let step_x: f32 = if n_pts > 1u64 { plot_w / (n_pts - 1u64).to_f32() } else { 0.0 }
+            for si in 0u64..series.len {
+                let s = series[si]
+                let line_st = ui.canvas.StrokeStyle {
+                    width: 2.25,
+                    ink: s.color,
+                    caps: ui.CAP_ROUND,
+                }
+                let prev_valid: bool = false
+                let prev_pt = ui.canvas.Pt.new(0.0, 0.0)
+                for pi in 0u64..s.values.len() {
+                    let val = s.values[pi]
+                    if !std.f32.is_finite(val) {
+                        prev_valid = false
+                        continue
+                    }
+                    let px = if n_pts > 1u64 {
+                        pad_l + pi.to_f32() * step_x
+                    } else {
+                        pad_l + plot_w * 0.5
+                    }
+                    let norm = (val - v_min) / v_span
+                    let py = pad_t + plot_h * (1.0 - norm)
+                    let cur_pt = ui.canvas.Pt.new(px, py)
+                    if prev_valid {
+                        c.line(prev_pt, cur_pt, line_st)
+                    }
+                    prev_pt = cur_pt
+                    prev_valid = true
+                }
+                // Draw data dots over lines for crisp intersections.
+                for pi in 0u64..s.values.len() {
+                    let val = s.values[pi]
+                    if !std.f32.is_finite(val) {
+                        continue
+                    }
+                    let px = if n_pts > 1u64 {
+                        pad_l + pi.to_f32() * step_x
+                    } else {
+                        pad_l + plot_w * 0.5
+                    }
+                    let norm = (val - v_min) / v_span
+                    let py = pad_t + plot_h * (1.0 - norm)
+                    paint_filled_dot(mut c, px, py, 4.5, ring_bg)
+                    paint_filled_dot(mut c, px, py, 3.0, s.color)
+                }
+            }
+        })
+        if categories.len > 0u64 {
+            v.row("cats", ui.Box { w: .Fixed { pt: cw }, h: .Hug, pad: ui.Insets.xy(pad_l, 0.0), align: .Center, justify: .SpaceBetween }, |mut v| {
+                for ci in 0u64..categories.len {
+                    v.text_box("cat_${ci}", categories[ci], .Hug, .Hug, cat_st)
+                }
+            })
+        }
+    })
+}

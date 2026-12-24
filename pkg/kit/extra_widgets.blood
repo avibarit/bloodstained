@@ -1,0 +1,1394 @@
+namespace bloodstained_kit
+
+// ---------------------------------------------------------------------------
+// Shared visual helpers
+// ---------------------------------------------------------------------------
+
+priv fn draw_grip_dots<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    color: ui.Color,
+) {
+    let dot_st = v.style(ui.Style {
+        bg: .Some(color),
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        ..ui.Style.plain()
+    })
+    let row_g = v.open_row(key, ui.Box { w: .Hug, h: .Hug, gap: 2.5, align: .Center, justify: .Center })
+    v.decorative()
+    for col_i in 0u64..2u64 {
+        let col_g = v.open_col_at("c", col_i, ui.Box { w: .Hug, h: .Hug, gap: 2.5, align: .Center })
+        for dot_i in 0u64..3u64 {
+            let dot_g = v.open_col_at("d", dot_i, ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 2.5 }, style: dot_st })
+            v.end(move dot_g)
+        }
+        v.end(move col_g)
+    }
+    v.end(move row_g)
+}
+
+priv fn draw_nudge_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    glyph: str,
+    pal: bloodstained_themes.Palette,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(5.0, 2.0),
+        radius: bloodstained_themes.R_XS,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.btn_quiet),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let g = v.open_row(key, ui.Box {
+        w: .Fixed { pt: 22.0 },
+        h: .Fixed { pt: 20.0 },
+        align: .Center,
+        justify: .Center,
+        style: st,
+    })
+    v.on_click(move msg)
+    v.text("g", glyph, txt_st)
+    v.end(move g)
+}
+
+// ---------------------------------------------------------------------------
+// 1. Editable Grid (spreadsheet with headers, row indices, inline field)
+// ---------------------------------------------------------------------------
+
+/// Spreadsheet-style editable grid with column headers, row index gutter,
+/// active `(row, col)` cell highlight, inline `ui.View.field` on the active cell,
+/// and click-to-select on every cell.
+pub fn draw_editable_grid<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    col_headers: [str],
+    rows: [Vec<str>],
+    active_row: u64,
+    active_col: u64,
+    col_width: f32,
+    editing: bool,
+    edit_value: str,
+    pal: bloodstained_themes.Palette,
+    on_select: |u64, u64| -> Msg,
+    on_edit: |move str| -> Msg,
+) {
+    let cw: f32 = if col_width > 24.0 { col_width } else { 96.0 }
+    let idx_w: f32 = 36.0
+    let row_h: f32 = 28.0
+    let ncols = col_headers.len()
+
+    let frame_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let hdr_bg_st = v.style(ui.Style {
+        bg: .Some(pal.elevated),
+        border_w: 0.0,
+        ..ui.Style.plain()
+    })
+    let hdr_cell_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0),
+        bg: .Some(pal.elevated),
+        border_w: 0.5,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let hdr_active_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0),
+        bg: .Some(pal.accent_tint),
+        border_w: 0.5,
+        border: .Some(bloodstained_themes.with_alpha(pal.accent, 0.45)),
+        ..ui.Style.plain()
+    })
+    let hdr_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let hdr_active_txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let idx_cell_st = v.style(ui.Style {
+        bg: .Some(pal.elevated),
+        border_w: 0.5,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let idx_active_st = v.style(ui.Style {
+        bg: .Some(pal.accent_tint),
+        border_w: 0.5,
+        border: .Some(bloodstained_themes.with_alpha(pal.accent, 0.45)),
+        ..ui.Style.plain()
+    })
+    let idx_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let idx_active_txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let cell_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0),
+        bg: .Some(pal.surface),
+        hover_bg: .Some(pal.hover),
+        border_w: 0.5,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let cell_alt_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0),
+        bg: .Some(bloodstained_themes.with_alpha(pal.elevated, 0.4)),
+        hover_bg: .Some(pal.hover),
+        border_w: 0.5,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let cell_active_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 2.0),
+        bg: .Some(pal.accent_tint),
+        border_w: 1.5,
+        border: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let cell_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 1.0),
+        bg: .Some(pal.surface),
+        border_w: 0.0,
+        color: .Some(pal.ink),
+        caret_ink: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let empty_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Hug, h: .Hug, style: frame_st })
+
+    // Header row
+    let hdr_row = v.open_row("hdr", ui.Box { w: .Hug, h: .Fixed { pt: row_h }, align: .Center, style: hdr_bg_st })
+    let corner = v.open_row("corner", ui.Box {
+        w: .Fixed { pt: idx_w },
+        h: .Fixed { pt: row_h },
+        align: .Center,
+        justify: .Center,
+        style: idx_cell_st,
+    })
+    v.text("hash", "#", idx_txt_st)
+    v.end(move corner)
+
+    for c in 0u64..ncols {
+        let is_col_active = c == active_col
+        let hc_st = if is_col_active { hdr_active_st } else { hdr_cell_st }
+        let ht_st = if is_col_active { hdr_active_txt_st } else { hdr_txt_st }
+        let h_g = v.open_row_at("hcol", c, ui.Box {
+            w: .Fixed { pt: cw },
+            h: .Fixed { pt: row_h },
+            align: .Center,
+            style: hc_st,
+        })
+        v.text("t", col_headers[c], ht_st)
+        v.end(move h_g)
+    }
+    v.end(move hdr_row)
+
+    // Data rows
+    if rows.len() == 0u64 {
+        let e_g = v.open_row("empty", ui.Box {
+            w: .Fixed { pt: idx_w + cw * ncols.to_f32() },
+            h: .Fixed { pt: 40.0 },
+            align: .Center,
+            justify: .Center,
+        })
+        v.text("msg", "No rows", empty_st)
+        v.end(move e_g)
+    } else {
+        for r in 0u64..rows.len() {
+            let is_row_active = r == active_row
+            let rg = v.open_row_at("row", r, ui.Box { w: .Hug, h: .Fixed { pt: row_h }, align: .Center })
+
+            let ri_st = if is_row_active { idx_active_st } else { idx_cell_st }
+            let rt_st = if is_row_active { idx_active_txt_st } else { idx_txt_st }
+            let ig = v.open_row("idx", ui.Box {
+                w: .Fixed { pt: idx_w },
+                h: .Fixed { pt: row_h },
+                align: .Center,
+                justify: .Center,
+                style: ri_st,
+            })
+            v.text("n", "${r + 1u64}", rt_st)
+            v.end(move ig)
+
+            let rcells = rows[r].view_of()
+            for c in 0u64..ncols {
+                let is_active = r == active_row && c == active_col
+                let val: str = if c < rcells.len() { rcells[c] } else { "" }
+                let cst = if is_active {
+                    cell_active_st
+                } else if r % 2u64 == 1u64 {
+                    cell_alt_st
+                } else {
+                    cell_st
+                }
+                let cg = v.open_row_at("cell", c, ui.Box {
+                    w: .Fixed { pt: cw },
+                    h: .Fixed { pt: row_h },
+                    align: .Center,
+                    style: cst,
+                })
+                if is_active && editing {
+                    v.field(
+                        "edit",
+                        "",
+                        edit_value,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_st },
+                        on_edit,
+                    )
+                } else {
+                    v.on_click(on_select(r, c))
+                    v.text("val", val, cell_txt_st)
+                }
+                v.end(move cg)
+            }
+            v.end(move rg)
+        }
+    }
+
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Wheel Picker (prev dimmed / selected accent band / next dimmed + steppers)
+// ---------------------------------------------------------------------------
+
+/// Vertical wheel selector displaying previous (dimmed), selected center
+/// (highlighted accent band), and next (dimmed) items with up/down step buttons.
+pub fn draw_wheel_picker<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    items: [str],
+    selected_idx: u64,
+    wrap: bool,
+    pal: bloodstained_themes.Palette,
+    move on_prev: Msg,
+    move on_next: Msg,
+) {
+    let len = items.len()
+    let clamped: u64 = if len == 0u64 {
+        0u64
+    } else if selected_idx >= len {
+        len - 1u64
+    } else {
+        selected_idx
+    }
+
+    let prev_text: str = if len == 0u64 {
+        ""
+    } else if clamped > 0u64 {
+        items[clamped - 1u64]
+    } else if wrap && len > 1u64 {
+        items[len - 1u64]
+    } else {
+        ""
+    }
+    let cur_text: str = if len == 0u64 { "—" } else { items[clamped] }
+    let next_text: str = if len == 0u64 {
+        ""
+    } else if clamped + 1u64 < len {
+        items[clamped + 1u64]
+    } else if wrap && len > 1u64 {
+        items[0u64]
+    } else {
+        ""
+    }
+
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let card_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(6.0, 6.0),
+            radius: bloodstained_themes.R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            clip_children: true,
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    ))
+    let side_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 2.0),
+        radius: bloodstained_themes.R_SM,
+        hover_bg: .Some(pal.hover),
+        opacity: 0.48,
+        ..ui.Style.plain()
+    })
+    let side_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let band_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 4.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.accent_tint),
+        border: .Some(bloodstained_themes.with_alpha(pal.accent, 0.40)),
+        ..ui.Style.plain()
+    })
+    let band_txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Fixed { pt: 148.0 }, h: .Hug, gap: 4.0, align: .Center })
+    if !label.is_empty() {
+        v.text("label", label, lbl_st)
+    }
+    let body = v.open_col("wheel", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, style: card_st })
+
+    let prev_btn_msg = on_prev.clone()
+    let next_btn_msg = on_next.clone()
+
+    draw_icon_btn(mut v, "prev", ICON_CHEVRON_UP, "", .Ghost, pal, 13.0, move prev_btn_msg)
+
+    let pg = v.open_row("prev_item", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: 26.0 },
+        align: .Center,
+        justify: .Center,
+        style: side_st,
+    })
+    if !prev_text.is_empty() {
+        v.on_click(move on_prev)
+        v.text("t", prev_text, side_txt_st)
+    }
+    v.end(move pg)
+
+    let cg = v.open_row("selected", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: 32.0 },
+        align: .Center,
+        justify: .Center,
+        style: band_st,
+    })
+    v.text("t", cur_text, band_txt_st)
+    v.end(move cg)
+
+    let ng = v.open_row("next_item", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: 26.0 },
+        align: .Center,
+        justify: .Center,
+        style: side_st,
+    })
+    if !next_text.is_empty() {
+        v.on_click(move on_next)
+        v.text("t", next_text, side_txt_st)
+    }
+    v.end(move ng)
+
+    draw_icon_btn(mut v, "next", ICON_CHEVRON_DOWN, "", .Ghost, pal, 13.0, move next_btn_msg)
+
+    v.end(move body)
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Number Pad (3x4 tactile keypad + optional Clear/Confirm row)
+// ---------------------------------------------------------------------------
+
+/// Key pressed on `draw_number_pad`.
+@derive(Copy, Eq, Hash, Show)
+pub enum NumPadKey {
+    Digit { value: u8 }
+    Dot
+    Backspace
+    Clear
+    Confirm
+}
+
+priv fn draw_pad_cell<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    key_st: ui.StyleId,
+    txt_st: ui.StyleId,
+    move msg: Msg,
+) {
+    let g = v.open_row(key, ui.Box {
+        w: .Fixed { pt: 62.0 },
+        h: .Fixed { pt: 44.0 },
+        align: .Center,
+        justify: .Center,
+        style: key_st,
+    })
+    v.on_click(move msg)
+    v.text("t", label, txt_st)
+    v.end(move g)
+}
+
+/// 3x4 tactile numeric keypad (`1`-`9`, `.`, `0`, `⌫`) with optional `Clear` and `Confirm` row.
+pub fn draw_number_pad<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    show_actions: bool,
+    confirm_label: str,
+    pal: bloodstained_themes.Palette,
+    on_key: |NumPadKey| -> Msg,
+) {
+    let wrap_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.all(10.0),
+            radius: bloodstained_themes.R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            ..ui.Style.plain()
+        },
+        .Card,
+        pal.is_dark,
+    ))
+    let key_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            radius: bloodstained_themes.R_SM,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.elevated),
+            hover_bg: .Some(pal.hover),
+            pressed_bg: .Some(pal.press),
+            border: .Some(pal.rule),
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    ))
+    let key_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoLg),
+        ..ui.Style.plain()
+    })
+    let ok_label: str = if confirm_label.is_empty() { "Confirm" } else { confirm_label }
+
+    let root = v.open_col(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, style: wrap_st })
+
+    // Rows 1-3: digits 1..9
+    for r in 0u64..3u64 {
+        let rg = v.open_row_at("r", r, ui.Box { w: .Hug, h: .Hug, gap: 6.0 })
+        for c in 0u64..3u64 {
+            let d = (r * 3u64 + c + 1u64).to_u8()
+            draw_pad_cell(mut v, "k${d}", "${d}", key_st, key_txt_st, on_key(.Digit { value: d }))
+        }
+        v.end(move rg)
+    }
+
+    // Row 4: ., 0, ⌫
+    let r3 = v.open_row("r3", ui.Box { w: .Hug, h: .Hug, gap: 6.0 })
+    draw_pad_cell(mut v, "dot", ".", key_st, key_txt_st, on_key(.Dot))
+    draw_pad_cell(mut v, "k0", "0", key_st, key_txt_st, on_key(.Digit { value: 0u8 }))
+    draw_pad_cell(mut v, "bs", "⌫", key_st, key_txt_st, on_key(.Backspace))
+    v.end(move r3)
+
+    if show_actions {
+        let ar = v.open_row("actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .SpaceBetween })
+        draw_btn(mut v, "clear", "Clear", .Quiet, pal, on_key(.Clear))
+        draw_btn(mut v, "confirm", ok_label, .Primary, pal, on_key(.Confirm))
+        v.end(move ar)
+    }
+
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Time Field (HH : MM tabular-mono steppers + optional AM/PM toggle)
+// ---------------------------------------------------------------------------
+
+/// Formats a non-negative integer as at least two zero-padded decimal digits (`9` -> `"09"`).
+pub fn fmt_two_digits(n: u32) -> str {
+    if n < 10u32 { "0${n}" } else { "${n}" }
+}
+
+/// `HH : MM` tabular-mono time stepper field with optional `AM/PM` toggle button.
+pub fn draw_time_field<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    hour: u8,
+    minute: u8,
+    is_24h: bool,
+    is_pm: bool,
+    pal: bloodstained_themes.Palette,
+    move on_hour_inc: Msg,
+    move on_hour_dec: Msg,
+    move on_min_inc: Msg,
+    move on_min_dec: Msg,
+    move on_toggle_ampm: Msg,
+) {
+    let display_hour: u32 = if is_24h {
+        (hour % 24u8).to_u32()
+    } else if hour == 0u8 {
+        12u32
+    } else if hour > 12u8 {
+        (((hour - 1u8) % 12u8) + 1u8).to_u32()
+    } else {
+        hour.to_u32()
+    }
+    let display_min: u32 = (minute % 60u8).to_u32()
+
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let frame_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(10.0, 6.0),
+            radius: bloodstained_themes.R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    ))
+    let digit_box_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let digit_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoLg),
+        ..ui.Style.plain()
+    })
+    let colon_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoLg),
+        ..ui.Style.plain()
+    })
+    let vrule_st = v.style(ui.Style {
+        bg: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0 })
+    if !label.is_empty() {
+        v.text("label", label, lbl_st)
+    }
+    let frame = v.open_row("frame", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: frame_st })
+
+    // Hour column
+    let hcol = v.open_col("hour", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center })
+    draw_icon_btn(mut v, "h_inc", ICON_CHEVRON_UP, "", .Ghost, pal, 12.0, move on_hour_inc)
+    let hbox = v.open_row("h_box", ui.Box {
+        w: .Fixed { pt: 40.0 },
+        h: .Fixed { pt: 32.0 },
+        align: .Center,
+        justify: .Center,
+        style: digit_box_st,
+    })
+    v.text("h_val", fmt_two_digits(display_hour), digit_st)
+    v.end(move hbox)
+    draw_icon_btn(mut v, "h_dec", ICON_CHEVRON_DOWN, "", .Ghost, pal, 12.0, move on_hour_dec)
+    v.end(move hcol)
+
+    v.text("colon", ":", colon_st)
+
+    // Minute column
+    let mcol = v.open_col("min", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center })
+    draw_icon_btn(mut v, "m_inc", ICON_CHEVRON_UP, "", .Ghost, pal, 12.0, move on_min_inc)
+    let mbox = v.open_row("m_box", ui.Box {
+        w: .Fixed { pt: 40.0 },
+        h: .Fixed { pt: 32.0 },
+        align: .Center,
+        justify: .Center,
+        style: digit_box_st,
+    })
+    v.text("m_val", fmt_two_digits(display_min), digit_st)
+    v.end(move mbox)
+    draw_icon_btn(mut v, "m_dec", ICON_CHEVRON_DOWN, "", .Ghost, pal, 12.0, move on_min_dec)
+    v.end(move mcol)
+
+    if !is_24h {
+        v.rect("sep", ui.Box.fixed(1.0, 44.0).with_style(vrule_st))
+        let ampm_label: str = if is_pm { "PM" } else { "AM" }
+        draw_btn(mut v, "ampm", ampm_label, .Secondary, pal, move on_toggle_ampm)
+    }
+
+    v.end(move frame)
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Rolling Text (tabular-mono animated counter pill via ui.View.spring)
+// ---------------------------------------------------------------------------
+
+/// Formats a floating-point readout with fixed `decimals` (0..=4), `prefix`, and `suffix`.
+pub fn format_rolling_value(val: f32, decimals: u8, prefix: str, suffix: str) -> str {
+    let dec: u8 = if decimals > 4u8 { 4u8 } else { decimals }
+    let neg = val < 0.0
+    let abs_val: f32 = if neg { -val } else { val }
+
+    let scale: u64 = if dec == 0u8 {
+        1u64
+    } else if dec == 1u8 {
+        10u64
+    } else if dec == 2u8 {
+        100u64
+    } else if dec == 3u8 {
+        1000u64
+    } else {
+        10000u64
+    }
+
+    let scaled = (abs_val * scale.to_f32() + 0.5).to_u64()
+    let whole = scaled / scale
+    let frac = scaled % scale
+
+    let b = std.bytes.Bytes.new()
+    b.push_str(prefix)
+    if neg && scaled > 0u64 {
+        b.push_byte(45u8)
+    }
+    b.push_u64(whole)
+    if dec > 0u8 {
+        b.push_byte(46u8)
+        let pad_div: u64 = scale / 10u64
+        loop (d: u64 = pad_div) {
+            if d == 0u64 { break }
+            let digit = (frac / d) % 10u64
+            b.push_byte(48u8 + digit.to_u8())
+            continue(d / 10u64)
+        }
+    }
+    b.push_str(suffix)
+    b.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Tabular-mono rolling counter / animated numeric readout pill backed by `ui.View.spring`.
+pub fn draw_rolling_text<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    target: f32,
+    decimals: u8,
+    prefix: str,
+    suffix: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let pill_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(12.0, 4.0),
+            radius: bloodstained_themes.R_PILL,
+            corners: ui.CornerShape.Capsule,
+            border_w: 1.0,
+            bg: .Some(pal.elevated),
+            border: .Some(pal.rule),
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    ))
+
+    let root = v.open_row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: pill_st })
+    let current = v.spring("roll", target, ui.motion.SETTLE)
+    let ink: ui.Color = if target > current + 0.01 {
+        pal.accent
+    } else if target < current - 0.01 {
+        pal.amber
+    } else {
+        pal.ink
+    }
+    let txt_st = v.style(ui.Style {
+        color: .Some(ink),
+        font: bloodstained_themes.font_for(.MonoLg),
+        ..ui.Style.plain()
+    })
+    v.text("value", format_rolling_value(current, decimals, prefix, suffix), txt_st)
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Image Zoom (clipped zoomable viewport paired with draw_zoom_pan_bar)
+// ---------------------------------------------------------------------------
+
+/// Framed zoomable image viewport (`clip_children: true`, scaled `ui.View.image`
+/// or placeholder rect when `image` is none) paired with `draw_zoom_pan_bar`.
+pub fn draw_image_zoom<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    image: ui.ImageId,
+    base_w: f32,
+    base_h: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    state: bloodstained_headless.ZoomPanState,
+    placeholder_label: str,
+    pal: bloodstained_themes.Palette,
+    move on_zoom_out: Msg,
+    move on_zoom_in: Msg,
+    move on_reset: Msg,
+) {
+    let vp_w: f32 = if viewport_w > 40.0 { viewport_w } else { 240.0 }
+    let vp_h: f32 = if viewport_h > 40.0 { viewport_h } else { 180.0 }
+    let scale: f32 = if state.scale > 0.01 { state.scale } else { 1.0 }
+    let scaled_w: f32 = if base_w > 1.0 { base_w * scale } else { vp_w * scale }
+    let scaled_h: f32 = if base_h > 1.0 { base_h * scale } else { vp_h * scale }
+
+    let vp_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.rail),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let placeholder_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(bloodstained_themes.with_alpha(pal.accent, 0.35)),
+        ..ui.Style.plain()
+    })
+    let img_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_SM,
+        ..ui.Style.plain()
+    })
+    let ph_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let pct = (scale * 100.0 + 0.5).to_i32()
+    let ph_label: str = if placeholder_label.is_empty() { "Image preview" } else { placeholder_label }
+
+    let root = v.open_col(key, ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center })
+    let vp = v.open_row("viewport", ui.Box {
+        w: .Fixed { pt: vp_w },
+        h: .Fixed { pt: vp_h },
+        align: .Center,
+        justify: .Center,
+        style: vp_st,
+    })
+    if !ui.ImageId.is_none(image) {
+        v.image_styled("img", ui.Size { w: scaled_w, h: scaled_h }, image, img_st)
+    } else {
+        let ph = v.open_col("placeholder", ui.Box {
+            w: .Fixed { pt: scaled_w },
+            h: .Fixed { pt: scaled_h },
+            gap: 4.0,
+            align: .Center,
+            justify: .Center,
+            style: placeholder_st,
+        })
+        v.text("lbl", ph_label, ph_txt_st)
+        draw_pill(mut v, "scale", "${pct}%", pal.accent_tint, pal.accent, bloodstained_themes.with_alpha(pal.accent, 0.3))
+        v.end(move ph)
+    }
+    v.end(move vp)
+
+    draw_zoom_pan_bar(mut v, "zoom_bar", state, pal, move on_zoom_out, move on_zoom_in, move on_reset)
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 7. Sortable List (drag grip handle, move-up/down buttons, active drag style)
+// ---------------------------------------------------------------------------
+
+/// One item displayed inside `draw_sortable_list`.
+@derive(Eq)
+pub struct SortableItem {
+    pub id: u64
+    pub label: str
+    pub subtitle: str
+}
+
+/// Reorderable list with drag-grip dots, move-up/move-down buttons, and
+/// active-drag accent highlight styling.
+pub fn draw_sortable_list<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    items: [SortableItem],
+    active_drag_idx: Option<u64>,
+    pal: bloodstained_themes.Palette,
+    on_move_up: |u64| -> Msg,
+    on_move_down: |u64| -> Msg,
+    on_select: |u64| -> Msg,
+) {
+    let frame_st = v.style(ui.Style {
+        pad: ui.Insets.all(6.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        hover_bg: .Some(pal.hover),
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let drag_row_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(10.0, 8.0),
+            radius: bloodstained_themes.R_SM,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.5,
+            bg: .Some(pal.accent_tint),
+            border: .Some(bloodstained_themes.with_alpha(pal.accent, 0.70)),
+            ..ui.Style.plain()
+        },
+        .Elevated,
+        pal.is_dark,
+    ))
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let drag_lbl_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let disabled_st = v.style(ui.Style {
+        pad: ui.Insets.all(6.0),
+        opacity: 0.32,
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: frame_st })
+    let len = items.len()
+    if len == 0u64 {
+        let eg = v.open_row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center })
+        v.text("msg", "No items", sub_st)
+        v.end(move eg)
+    } else {
+        for i in 0u64..len {
+            let is_dragging = if active_drag_idx is .Some(d) { d == i } else { false }
+            let rst = if is_dragging { drag_row_st } else { row_st }
+            let lst = if is_dragging { drag_lbl_st } else { lbl_st }
+            let grip_col: ui.Color = if is_dragging { pal.accent } else { pal.ink_muted }
+
+            let rg = v.open_row_at("item", items[i].id, ui.Box {
+                w: .Fill,
+                h: .Hug,
+                gap: 8.0,
+                align: .Center,
+                style: rst,
+            })
+
+            draw_grip_dots(mut v, "grip", grip_col)
+
+            let body_g = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
+            v.on_click(on_select(i))
+            v.text("label", items[i].label, lst)
+            if !items[i].subtitle.is_empty() {
+                v.text("sub", items[i].subtitle, sub_st)
+            }
+            v.end(move body_g)
+
+            let ctrl_g = v.open_row("controls", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center })
+            if i == 0u64 {
+                let dg = v.open_row("up_disabled", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: disabled_st })
+                draw_svg_icon_canvas(mut v, "ic", ICON_CHEVRON_UP, 13.0, pal.ink_muted)
+                v.end(move dg)
+            } else {
+                draw_icon_btn(mut v, "up", ICON_CHEVRON_UP, "", .Ghost, pal, 13.0, on_move_up(i))
+            }
+            if i + 1u64 >= len {
+                let dg = v.open_row("down_disabled", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: disabled_st })
+                draw_svg_icon_canvas(mut v, "ic", ICON_CHEVRON_DOWN, 13.0, pal.ink_muted)
+                v.end(move dg)
+            } else {
+                draw_icon_btn(mut v, "down", ICON_CHEVRON_DOWN, "", .Ghost, pal, 13.0, on_move_down(i))
+            }
+            v.end(move ctrl_g)
+
+            v.end(move rg)
+        }
+    }
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 8. Swipe Row (list row with revealed left/right action pills)
+// ---------------------------------------------------------------------------
+
+/// Reveal state for `draw_swipe_row`.
+@derive(Copy, Eq, Hash, Show)
+pub enum SwipeReveal {
+    Closed
+    Left
+    Right
+}
+
+/// Maps a horizontal swipe offset in points to a discrete `SwipeReveal` state.
+pub fn swipe_reveal_from_offset(offset_px: f32, threshold: f32) -> SwipeReveal {
+    let t: f32 = if threshold > 1.0 { threshold } else { 40.0 }
+    if offset_px >= t {
+        .Left
+    } else if offset_px <= -t {
+        .Right
+    } else {
+        .Closed
+    }
+}
+
+/// List row with revealed left/right action pills (e.g. Archive / Delete)
+/// driven by `reveal` state.
+pub fn draw_swipe_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    reveal: SwipeReveal,
+    left_label: str,
+    right_label: str,
+    pal: bloodstained_themes.Palette,
+    move on_row_click: Msg,
+    move on_left_action: Msg,
+    move on_right_action: Msg,
+) {
+    let l_lbl: str = if left_label.is_empty() { "Archive" } else { left_label }
+    let r_lbl: str = if right_label.is_empty() { "Delete" } else { right_label }
+    let white: ui.Color = bloodstained_themes.rgb(0xFFFFFFu32)
+
+    let outer_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 4.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let body_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 9.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        bg: .Some(pal.surface),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let left_pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0),
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(pal.blue),
+        hover_bg: .Some(ui.Color.over_srgb(pal.blue, white, 0.12)),
+        ..ui.Style.plain()
+    })
+    let right_pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0),
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(pal.crimson),
+        hover_bg: .Some(ui.Color.over_srgb(pal.crimson, white, 0.12)),
+        ..ui.Style.plain()
+    })
+    let pill_txt_st = v.style(ui.Style {
+        color: .Some(white),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: outer_st })
+
+    if reveal is .Left {
+        let lp = v.open_row("left_action", ui.Box {
+            w: .Hug,
+            h: .Hug,
+            align: .Center,
+            justify: .Center,
+            style: left_pill_st,
+        })
+        v.on_click(move on_left_action)
+        v.text("lbl", l_lbl, pill_txt_st)
+        v.end(move lp)
+    }
+
+    let bg = v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: body_st })
+    v.on_click(move on_row_click)
+    v.text("title", title, title_st)
+    if !subtitle.is_empty() {
+        v.text("sub", subtitle, sub_st)
+    }
+    v.end(move bg)
+
+    if reveal is .Right {
+        let rp = v.open_row("right_action", ui.Box {
+            w: .Hug,
+            h: .Hug,
+            align: .Center,
+            justify: .Center,
+            style: right_pill_st,
+        })
+        v.on_click(move on_right_action)
+        v.text("lbl", r_lbl, pill_txt_st)
+        v.end(move rp)
+    }
+
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 9. Toast Stack (bottom-right non-blocking overlay stack)
+// ---------------------------------------------------------------------------
+
+/// Semantic severity of a notification toast.
+@derive(Copy, Eq, Hash, Show)
+pub enum ToastKind {
+    Info
+    Success
+    Warning
+    Error
+}
+
+/// One notification rendered by `draw_toast_stack`.
+@derive(Eq)
+pub struct ToastItem {
+    pub id: u64
+    pub kind: ToastKind
+    pub title: str
+    pub message: str
+}
+
+/// Bottom-right floating overlay stack (`overlay: true, blocks_input: false`)
+/// rendering typed notifications with a left accent bar and dismiss button.
+pub fn draw_toast_stack<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    toasts: [ToastItem],
+    pal: bloodstained_themes.Palette,
+    on_dismiss: |u64| -> Msg,
+) {
+    if toasts.len() == 0u64 { return }
+
+    let overlay_st = v.style(ui.Style {
+        pad: ui.Insets.all(16.0),
+        overlay: true,
+        blocks_input: false,
+        ..ui.Style.plain()
+    })
+    let card_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            radius: bloodstained_themes.R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.elevated),
+            border: .Some(pal.rule),
+            clip_children: true,
+            ..ui.Style.plain()
+        },
+        .Elevated,
+        pal.is_dark,
+    ))
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let msg_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_col(key, ui.Box {
+        w: .Fill,
+        h: .Fill,
+        align: .End,
+        justify: .End,
+        style: overlay_st,
+    })
+    let stack = v.open_col("stack", ui.Box { w: .Fixed { pt: 300.0 }, h: .Hug, gap: 8.0, align: .End })
+
+    for i in 0u64..toasts.len() {
+        let t = toasts[i]
+        let accent: ui.Color = match t.kind {
+            .Info => pal.blue,
+            .Success => pal.accent,
+            .Warning => pal.amber,
+            .Error => pal.crimson,
+        }
+        let bar_st = v.style(ui.Style {
+            bg: .Some(accent),
+            ..ui.Style.plain()
+        })
+
+        let card = v.open_row_at("toast", t.id, ui.Box {
+            w: .Fill,
+            h: .Hug,
+            align: .Center,
+            style: card_st,
+        })
+        v.rect("bar", ui.Box.fixed(4.0, 48.0).with_style(bar_st))
+        let content = v.open_col("content", ui.Box {
+            w: .Fill,
+            h: .Hug,
+            pad: ui.Insets.xy(10.0, 8.0),
+            gap: 2.0,
+        })
+        v.text("title", t.title, title_st)
+        if !t.message.is_empty() {
+            v.text("msg", t.message, msg_st)
+        }
+        v.end(move content)
+
+        let close_wrap = v.open_row("dismiss_wrap", ui.Box {
+            w: .Hug,
+            h: .Hug,
+            pad: ui.Insets.xy(6.0, 4.0),
+            align: .Center,
+        })
+        draw_icon_btn(mut v, "dismiss", ICON_X, "", .Ghost, pal, 12.0, on_dismiss(t.id))
+        v.end(move close_wrap)
+
+        v.end(move card)
+    }
+
+    v.end(move stack)
+    v.end(move root)
+}
+
+// ---------------------------------------------------------------------------
+// 10. Movable Dialog (floating elevated dialog with titlebar & pos/size controls)
+// ---------------------------------------------------------------------------
+
+/// Position and size rectangle for `draw_movable_dialog`.
+@derive(Copy, Eq)
+pub struct DialogRect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// Elevated floating dialog overlay with draggable titlebar, position/size
+/// controls, close button, and caller-provided body trailing block.
+pub fn draw_movable_dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    rect: DialogRect,
+    pal: bloodstained_themes.Palette,
+    on_move: |f32, f32| -> Msg,
+    on_resize: |f32, f32| -> Msg,
+    move on_close: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let x: f32 = if rect.x > 0.0 { rect.x } else { 0.0 }
+    let y: f32 = if rect.y > 0.0 { rect.y } else { 0.0 }
+    let w: f32 = if rect.w > 200.0 { rect.w } else { 280.0 }
+    let h: f32 = if rect.h > 120.0 { rect.h } else { 180.0 }
+    let step: f32 = 24.0
+    let w_step: f32 = 40.0
+    let h_step: f32 = 24.0
+
+    let overlay_st = v.style(ui.Style {
+        pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true },
+        overlay: true,
+        blocks_input: false,
+        ..ui.Style.plain()
+    })
+    let win_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            radius: bloodstained_themes.R_LG,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            clip_children: true,
+            ..ui.Style.plain()
+        },
+        .Modal,
+        pal.is_dark,
+    ))
+    let bar_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        bg: .Some(pal.elevated),
+        border_w: 0.5,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let foot_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0),
+        bg: .Some(pal.rail),
+        border_w: 0.5,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+
+    let root = v.open_col(key, ui.Box {
+        w: .Fill,
+        h: .Fill,
+        align: .Start,
+        justify: .Start,
+        style: overlay_st,
+    })
+    let win = v.open_col("window", ui.Box {
+        w: .Fixed { pt: w },
+        h: .Fixed { pt: h },
+        style: win_st,
+    })
+
+    // Titlebar with drag handle, title, size controls, close button
+    let hdr = v.open_row("titlebar", ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: 6.0,
+        align: .Center,
+        style: bar_st,
+    })
+    let drag_zone = v.open_row("drag_zone", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
+    v.on_drag(|ev| {
+        if ev.kind is .Move {
+            .Some(on_move(x + ev.dx, y + ev.dy))
+        } else {
+            .None
+        }
+    })
+    draw_grip_dots(mut v, "grip", pal.ink_muted)
+    v.text("title", title, title_st)
+    v.end(move drag_zone)
+
+    let next_sw: f32 = if w - w_step > 200.0 { w - w_step } else { 200.0 }
+    let next_sh: f32 = if h - h_step > 120.0 { h - h_step } else { 120.0 }
+    draw_icon_btn(mut v, "shrink", ICON_MINUS, "", .Ghost, pal, 11.0, on_resize(next_sw, next_sh))
+    draw_icon_btn(mut v, "expand", ICON_PLUS, "", .Ghost, pal, 11.0, on_resize(w + w_step, h + h_step))
+    draw_icon_btn(mut v, "close", ICON_X, "", .Ghost, pal, 12.0, move on_close)
+    v.end(move hdr)
+
+    // Body content
+    let body_g = v.open_col("body", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        pad: ui.Insets.all(12.0),
+        gap: 6.0,
+    })
+    body(mut v)
+    v.end(move body_g)
+
+    // Footer with geometry readout & position nudge buttons
+    let foot = v.open_row("footer", ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: 4.0,
+        align: .Center,
+        justify: .SpaceBetween,
+        style: foot_st,
+    })
+    let xi = (x + 0.5).to_i32()
+    let yi = (y + 0.5).to_i32()
+    let wi = (w + 0.5).to_i32()
+    let hi = (h + 0.5).to_i32()
+    v.text("meta", "${xi},${yi} · ${wi}×${hi}", meta_st)
+
+    let nudges = v.open_row("nudges", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center })
+    let lx: f32 = if x - step > 0.0 { x - step } else { 0.0 }
+    let uy: f32 = if y - step > 0.0 { y - step } else { 0.0 }
+    draw_nudge_btn(mut v, "left", "←", pal, on_move(lx, y))
+    draw_nudge_btn(mut v, "up", "↑", pal, on_move(x, uy))
+    draw_nudge_btn(mut v, "down", "↓", pal, on_move(x, y + step))
+    draw_nudge_btn(mut v, "right", "→", pal, on_move(x + step, y))
+    v.end(move nudges)
+
+    v.end(move foot)
+    v.end(move win)
+    v.end(move root)
+}

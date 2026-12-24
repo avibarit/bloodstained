@@ -1,0 +1,320 @@
+/// Unit and headless UI tests for `bloodstained_devtools`.
+namespace bloodstained_devtools
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    let d = a - b
+    (if d < 0.0 { 0.0 - d } else { d }) <= eps
+}
+
+// --- PixelDiff / diff_rgba tests ---
+
+test "diff_rgba reports identical buffers with zero diff" {
+    let a: [u8; 8] = [10u8, 20u8, 30u8, 255u8, 100u8, 150u8, 200u8, 128u8]
+    let b: [u8; 8] = [10u8, 20u8, 30u8, 255u8, 100u8, 150u8, 200u8, 128u8]
+    let d = diff_rgba(a, b, 0u8)
+    assert d.total_pixels == 2u64
+    assert d.changed_pixels == 0u64
+    assert d.max_channel_diff == 0u8
+    assert d.mean_abs_diff == 0.0
+    assert d.diff_ratio == 0.0
+    assert d.matches()
+}
+
+test "diff_rgba respects channel tolerance" {
+    let a: [u8; 8] = [100u8, 100u8, 100u8, 255u8, 50u8, 60u8, 70u8, 255u8]
+    let b: [u8; 8] = [102u8, 99u8, 100u8, 255u8, 50u8, 60u8, 70u8, 255u8]
+    let tolerant = diff_rgba(a, b, 2u8)
+    assert tolerant.total_pixels == 2u64
+    assert tolerant.changed_pixels == 0u64
+    assert tolerant.max_channel_diff == 2u8
+    assert approx_eq(tolerant.mean_abs_diff, 3.0 / 8.0, 0.0001)
+    assert tolerant.diff_ratio == 0.0
+    assert tolerant.matches()
+
+    let strict = diff_rgba(a, b, 1u8)
+    assert strict.changed_pixels == 1u64
+    assert approx_eq(strict.diff_ratio, 0.5, 0.0001)
+    assert !strict.matches()
+}
+
+test "diff_rgba counts differing pixels and mismatched lengths" {
+    let a: [u8; 8] = [0u8, 0u8, 0u8, 255u8, 255u8, 0u8, 0u8, 255u8]
+    let b: [u8; 8] = [0u8, 0u8, 0u8, 255u8, 255u8, 10u8, 0u8, 255u8]
+    let d = diff_rgba(a, b, 0u8)
+    assert d.total_pixels == 2u64
+    assert d.changed_pixels == 1u64
+    assert d.max_channel_diff == 10u8
+    assert approx_eq(d.mean_abs_diff, 10.0 / 8.0, 0.0001)
+    assert approx_eq(d.diff_ratio, 0.5, 0.0001)
+
+    let short: [u8; 4] = [0u8, 0u8, 0u8, 255u8]
+    let dm = diff_rgba(a, short, 5u8)
+    assert dm.total_pixels == 2u64
+    assert dm.changed_pixels == 1u64
+    assert dm.max_channel_diff == 255u8
+    assert approx_eq(dm.diff_ratio, 0.5, 0.0001)
+
+    let empty: [u8; 0] = []
+    let de = diff_rgba(empty, empty, 0u8)
+    assert de.total_pixels == 0u64 && de.changed_pixels == 0u64 && de.matches()
+}
+
+// --- HeadlessRunner tests ---
+
+@derive(Copy, Eq)
+priv enum SampleMsg {
+    Tap
+    KeyHit
+}
+
+@derive(Copy)
+priv struct SampleApp {
+    taps: u64 = 0u64
+    keys: u64 = 0u64
+}
+
+priv fn sample_draw(s: SampleApp, mut v: ui.View<SampleMsg>) {
+    let root_st = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.key(.Enter, ui.Mods {}, .KeyHit)
+        let txt = "taps="
+        std.text.push_u64(mut txt, s.taps)
+        v.text("lbl", txt, ui.StyleId.none())
+        v.button_box("btn", "Tap", .Fixed(80.0), .Fixed(28.0), ui.StyleId.none(), .Tap)
+    }
+}
+
+priv fn sample_on(mut s: SampleApp, move msg: SampleMsg, move cmds: ui.Cmds<SampleMsg>) -> ui.Cmds<SampleMsg> {
+    match move msg {
+        .Tap => s.taps = s.taps + 1u64
+        .KeyHit => s.keys = s.keys + 1u64
+    }
+    cmds
+}
+
+test "HeadlessRunner steps views, audits cleanly, and dispatches synthetic events" {
+    let runner = HeadlessRunner.new<SampleMsg>(320.0, 200.0)
+    defer runner.close()
+    let app = SampleApp {}
+
+    let rep = runner.step_and_report(app, sample_draw)
+    assert approx_eq(rep.width, 320.0, 0.01)
+    assert approx_eq(rep.height, 200.0, 0.01)
+    assert rep.step_count == 1u64
+    assert rep.audit_ok
+    assert rep.summary.contains("320.0x200.0")
+    assert rep.summary.contains("steps=1")
+    assert rep.summary.contains("(ok)")
+
+    let btn_id = ui.Id.root().child("root").child("btn")
+    runner.dispatch_activate(mut app, btn_id, sample_draw, sample_on)
+    assert app.taps == 1u64
+
+    let .Some(br) = runner.rect_of(btn_id) else { assert false; return }
+    runner.dispatch_down(mut app, br.x + br.w * 0.5, br.y + br.h * 0.5, sample_draw, sample_on)
+    runner.dispatch_up(mut app, br.x + br.w * 0.5, br.y + br.h * 0.5, sample_draw, sample_on)
+    assert app.taps == 2u64
+
+    runner.dispatch_key(mut app, .Enter, ui.Mods {}, sample_draw, sample_on)
+    assert app.keys == 1u64
+
+    runner.invalidate()
+    let rep2 = runner.step_and_report(app, sample_draw)
+    assert rep2.step_count == 2u64
+    assert rep2.audit_ok
+}
+
+// --- KnobRegistry & panel tests ---
+
+test "KnobRegistry supports register, get, set, clamping, step, toggle, and reset" {
+    let reg = KnobRegistry.new()
+    assert reg.is_empty()
+
+    reg.register_float("gain", "Gain", "Audio", 1.5, 0.0, 2.0, 0.25)
+    reg.register_int("voices", "Voices", "Audio", 4i64, 1i64, 6i64)
+    reg.register_bool("mute", "Mute", "Audio", false)
+    assert reg.len() == 3u64
+
+    // Duplicate registration replaces in place without growing len.
+    reg.register_float("gain", "Gain", "Audio", 1.0, 0.0, 2.0, 0.5)
+    assert reg.len() == 3u64
+    assert reg.get_float("gain") is .Some(v) && approx_eq(v, 1.0, 0.0001)
+    assert reg.get_int("voices") == .Some(4i64)
+    assert reg.get_bool("mute") == .Some(false)
+
+    // Missing / wrong kind checks.
+    assert reg.get_float("missing") is .None
+    assert reg.get_int("gain") is .None
+    assert reg.get_bool("voices") is .None
+    assert !reg.set_float("voices", 1.0)
+    assert !reg.toggle("gain")
+    assert !reg.step_up("mute")
+
+    // Step and clamp float.
+    assert reg.step_up("gain")
+    assert reg.get_float("gain") is .Some(v) && approx_eq(v, 1.5, 0.0001)
+    assert reg.step_up("gain")
+    assert reg.step_up("gain")
+    assert reg.get_float("gain") is .Some(v) && approx_eq(v, 2.0, 0.0001)
+    assert reg.step_down("gain")
+    assert reg.get_float("gain") is .Some(v) && approx_eq(v, 1.5, 0.0001)
+    assert !reg.set_float("gain", std.f32.NAN)
+
+    // Step and clamp int.
+    assert reg.set_int("voices", 99i64)
+    assert reg.get_int("voices") == .Some(6i64)
+    assert reg.step_down("voices")
+    assert reg.get_int("voices") == .Some(5i64)
+
+    // Toggle bool.
+    assert reg.toggle("mute")
+    assert reg.get_bool("mute") == .Some(true)
+    assert reg.set_bool("mute", false)
+    assert reg.get_bool("mute") == .Some(false)
+    assert reg.toggle("mute")
+
+    // Reset all restores initial defaults.
+    reg.reset_all()
+    assert reg.get_float("gain") is .Some(v) && approx_eq(v, 1.0, 0.0001)
+    assert reg.get_int("voices") == .Some(4i64)
+    assert reg.get_bool("mute") == .Some(false)
+}
+
+priv enum KnobMsg {
+    Dec { id: str }
+    Inc { id: str }
+    Toggle { id: str }
+    Reset
+}
+
+priv struct KnobApp {
+    reg: KnobRegistry
+}
+
+priv fn knob_dec_msg(id: str) -> KnobMsg { .Dec { id: id.clone() } }
+priv fn knob_inc_msg(id: str) -> KnobMsg { .Inc { id: id.clone() } }
+priv fn knob_tog_msg(id: str) -> KnobMsg { .Toggle { id: id.clone() } }
+
+priv fn knob_app_draw(s: KnobApp, mut v: ui.View<KnobMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_knobs_panel(mut v, s.reg, knob_dec_msg, knob_inc_msg, knob_tog_msg, .Some(.Reset))
+    }
+}
+
+priv fn knob_app_on(mut s: KnobApp, move msg: KnobMsg, move cmds: ui.Cmds<KnobMsg>) -> ui.Cmds<KnobMsg> {
+    match move msg {
+        .Dec { id } => { let _ = s.reg.step_down(id) }
+        .Inc { id } => { let _ = s.reg.step_up(id) }
+        .Toggle { id } => { let _ = s.reg.toggle(id) }
+        .Reset => s.reg.reset_all()
+    }
+    cmds
+}
+
+test "draw_knobs_panel renders and routes controls via FakeShell" {
+    let reg = KnobRegistry.new()
+    reg.register_float("alpha", "Alpha", "Render", 0.5, 0.0, 1.0, 0.25)
+    reg.register_int("grid", "Grid", "Render", 8i64, 1i64, 16i64)
+    reg.register_bool("wire", "Wireframe", "Debug", false)
+    let app = KnobApp { reg }
+
+    let runner = HeadlessRunner.new<KnobMsg>(420.0, 320.0)
+    defer runner.close()
+    let rep = runner.step_and_report(app, knob_app_draw)
+    assert rep.audit_ok
+    assert runner.shell.quads > 0u64
+    assert runner.shell.runs > 0u64
+
+    let panel = ui.Id.root().child("root").child("devtools_knobs_wrap").child("devtools_knobs_panel")
+    runner.dispatch_activate(mut app, panel.child("alpha").child("inc"), knob_app_draw, knob_app_on)
+    assert app.reg.get_float("alpha") is .Some(v) && approx_eq(v, 0.75, 0.0001)
+
+    runner.dispatch_activate(mut app, panel.child("grid").child("dec"), knob_app_draw, knob_app_on)
+    assert app.reg.get_int("grid") == .Some(7i64)
+
+    runner.dispatch_activate(mut app, panel.child("wire").child("tog"), knob_app_draw, knob_app_on)
+    assert app.reg.get_bool("wire") == .Some(true)
+
+    runner.dispatch_activate(mut app, panel.child("hdr").child("reset"), knob_app_draw, knob_app_on)
+    assert app.reg.get_float("alpha") is .Some(v) && approx_eq(v, 0.5, 0.0001)
+    assert app.reg.get_int("grid") == .Some(8i64)
+    assert app.reg.get_bool("wire") == .Some(false)
+}
+
+// --- PerfMonitor & overlay tests ---
+
+test "PerfMonitor computes rolling stats and wraps around capacity" {
+    let m = PerfMonitor.new()
+    assert m.sample_count() == 0u64
+    assert m.avg_ms() == 0.0
+    assert m.min_ms() == 0.0
+    assert m.max_ms() == 0.0
+    assert m.p95_ms() == 0.0
+    assert m.fps() == 0.0
+
+    for _ in 0u64..19u64 {
+        m.record_frame_ms(10.0)
+    }
+    m.record_frame_ms(50.0)
+    assert m.sample_count() == 20u64
+    assert approx_eq(m.min_ms(), 10.0, 0.001)
+    assert approx_eq(m.max_ms(), 50.0, 0.001)
+    assert approx_eq(m.avg_ms(), 12.0, 0.001)
+    // ceil(0.95 * 20) = 19th sample (0-indexed 18) -> 10.0; add one more spike for p95 = 50.0
+    assert approx_eq(m.p95_ms(), 10.0, 0.001)
+    m.record_frame_ms(50.0)
+    assert approx_eq(m.p95_ms(), 50.0, 0.001)
+    assert m.fps() > 60.0
+
+    // Non-finite ignored; negative clamped to 0.0.
+    m.record_frame_ms(std.f32.NAN)
+    m.record_frame_ms(std.f32.INFINITY)
+    assert m.sample_count() == 21u64
+    m.record_frame_ms(-5.0)
+    assert approx_eq(m.min_ms(), 0.0, 0.001)
+
+    // Rolling ring buffer evicts oldest after 120 samples.
+    for _ in 0u64..130u64 {
+        m.record_frame_ms(16.6667)
+    }
+    assert m.sample_count() == 120u64
+    assert approx_eq(m.avg_ms(), 16.6667, 0.01)
+    assert approx_eq(m.fps(), 60.0, 0.1)
+
+    m.reset()
+    assert m.sample_count() == 0u64
+}
+
+priv struct PerfApp {
+    mon: PerfMonitor
+    corner: OverlayCorner
+}
+
+priv fn perf_app_draw(s: PerfApp, mut v: ui.View<u64>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_perf_overlay(mut v, s.mon, s.corner)
+    }
+}
+
+test "draw_perf_overlay renders cleanly in TopRight and BottomRight via FakeShell" {
+    let mon = PerfMonitor.new()
+    mon.record_frame_ms(16.0)
+    mon.record_frame_ms(17.0)
+    mon.record_frame_ms(16.5)
+
+    let r1 = HeadlessRunner.new<u64>(480.0, 300.0)
+    defer r1.close()
+    let rep1 = r1.step_and_report(PerfApp { mon: mon.clone(), corner: .TopRight }, perf_app_draw)
+    assert rep1.audit_ok
+    assert r1.shell.quads > 0u64
+    assert r1.shell.runs >= 3u64
+
+    let r2 = HeadlessRunner.new<u64>(480.0, 300.0)
+    defer r2.close()
+    let rep2 = r2.step_and_report(PerfApp { mon, corner: .BottomRight }, perf_app_draw)
+    assert rep2.audit_ok
+    let pill_id = ui.Id.root().child("root").child("devtools_perf_wrap").child("devtools_perf_pill")
+    let .Some(top_rect) = r1.rect_of(pill_id) else { assert false; return }
+    let .Some(bot_rect) = r2.rect_of(pill_id) else { assert false; return }
+    assert bot_rect.y > top_rect.y
+}

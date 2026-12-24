@@ -1,0 +1,453 @@
+namespace bloodstained_headless
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+// ---------------------------------------------------------------------------
+// Roving & ListNav
+// ---------------------------------------------------------------------------
+
+test "roving wrap and nowrap" {
+    let r = Roving.new(3, true)
+    assert r.active == 0
+    assert r.next() == 1
+    assert r.next() == 2
+    assert r.next() == 0
+    assert r.prev() == 2
+    assert r.prev() == 1
+    assert r.first() == 0
+    assert r.last() == 2
+    assert r.select(99) == 2
+    r.set_count(2)
+    assert r.active == 1
+
+    let nr = Roving.new(3, false)
+    assert nr.prev() == 0
+    assert nr.last() == 2
+    assert nr.next() == 2
+
+    let empty = Roving.new(0, true)
+    assert empty.is_empty()
+    assert empty.next() == 0
+    assert empty.prev() == 0
+    assert empty.last() == 0
+    assert empty.select(5) == 0
+}
+
+test "list nav paging selection and shrink" {
+    let ln = ListNav.new(10, 4, true)
+    assert ln.active == 0
+    assert ln.selected is .None
+    assert ln.page_down() == 4
+    assert ln.page_down() == 8
+    assert ln.page_down() == 9
+    assert ln.page_down() == 9
+    assert ln.page_up() == 5
+    assert ln.page_up() == 1
+    assert ln.page_up() == 0
+
+    assert ln.select_active() == .Some(0)
+    assert ln.select(7) == .Some(7)
+    assert ln.active == 7
+    assert ln.selected == .Some(7)
+
+    // Shrinking below selection clears selection and clamps active.
+    ln.set_count(5)
+    assert ln.active == 4
+    assert ln.selected is .None
+
+    // Wrap around edges.
+    assert ln.next() == 0
+    assert ln.prev() == 4
+
+    // Zero page_size normalizes to 1.
+    ln.set_page_size(0)
+    assert ln.page_size == 1
+    assert ln.page_up() == 3
+
+    ln.set_count(0)
+    assert ln.is_empty()
+    assert ln.select(0) is .None
+    assert ln.page_down() == 0
+    assert ln.page_up() == 0
+}
+
+// ---------------------------------------------------------------------------
+// DismissStack, Floating Positioning & MenuAim
+// ---------------------------------------------------------------------------
+
+test "dismiss stack lifo dedup and escape" {
+    let ds = DismissStack.new()
+    assert ds.is_empty()
+    assert ds.top() is .None
+    assert ds.handle_escape() is .None
+
+    ds.push(10)
+    ds.push(20)
+    ds.push(30)
+    assert ds.len() == 3
+    assert ds.contains(20)
+    assert !ds.contains(99)
+    assert ds.top() == .Some(30)
+
+    // Re-pushing an existing id moves it to the top without duplicating.
+    ds.push(10)
+    assert ds.len() == 3
+    assert ds.top() == .Some(10)
+
+    assert ds.handle_escape() == .Some(10)
+    assert ds.pop() == .Some(30)
+    assert ds.top() == .Some(20)
+
+    ds.clear()
+    assert ds.is_empty()
+    assert ds.pop() is .None
+}
+
+test "compute floating flip and cross axis clamp" {
+    let vp = RectF.new(0.0, 0.0, 400.0, 300.0)
+
+    // Fits normally below anchor.
+    let mid = RectF.new(100.0, 50.0, 80.0, 30.0)
+    let r1 = compute_floating(mid, 120.0, 60.0, vp, .BottomStart, 4.0, 8.0)
+    assert !r1.flipped
+    assert r1.placement == .BottomStart
+    assert approx_eq(r1.x, 100.0, 0.01)
+    assert approx_eq(r1.y, 84.0, 0.01)
+
+    // Near bottom edge -> flips Bottom to Top.
+    let near_bottom = RectF.new(100.0, 260.0, 80.0, 30.0)
+    let r2 = compute_floating(near_bottom, 120.0, 60.0, vp, .BottomStart, 4.0, 8.0)
+    assert r2.flipped
+    assert r2.placement == .TopStart
+    assert approx_eq(r2.y, 196.0, 0.01)
+
+    // Near top edge -> flips Top to Bottom.
+    let near_top = RectF.new(100.0, 10.0, 80.0, 30.0)
+    let r3 = compute_floating(near_top, 120.0, 60.0, vp, .Top, 4.0, 8.0)
+    assert r3.flipped
+    assert r3.placement == .Bottom
+    assert approx_eq(r3.x, 80.0, 0.01)
+    assert approx_eq(r3.y, 44.0, 0.01)
+
+    // Near right edge -> flips Right to Left and clamps y to bottom pad.
+    let near_right = RectF.new(350.0, 270.0, 40.0, 24.0)
+    let r4 = compute_floating(near_right, 100.0, 80.0, vp, .RightStart, 6.0, 8.0)
+    assert r4.flipped
+    assert r4.placement == .LeftStart
+    assert approx_eq(r4.x, 244.0, 0.01)
+    assert approx_eq(r4.y, 212.0, 0.01)
+
+    // Cross-axis shift/clamp when anchored near right corner with BottomStart.
+    let corner = RectF.new(360.0, 20.0, 30.0, 20.0)
+    let r5 = compute_floating(corner, 150.0, 40.0, vp, .BottomStart, 4.0, 8.0)
+    assert !r5.flipped
+    assert approx_eq(r5.x, 242.0, 0.01)
+    assert approx_eq(r5.y, 44.0, 0.01)
+
+    // Oversized popup clamps cleanly to padded left/top.
+    let r6 = compute_floating(mid, 500.0, 400.0, vp, .BottomStart, 4.0, 8.0)
+    assert approx_eq(r6.x, 8.0, 0.01)
+    assert approx_eq(r6.y, 8.0, 0.01)
+}
+
+test "menu aim safe triangle" {
+    let prev = PointF.new(100.0, 100.0)
+    let sub_top = PointF.new(200.0, 50.0)
+    let sub_bot = PointF.new(200.0, 200.0)
+
+    // Moving diagonally toward the submenu stays in the safe triangle.
+    assert MenuAim.in_safe_triangle(PointF.new(150.0, 100.0), prev, sub_top, sub_bot)
+    assert in_safe_triangle(PointF.new(180.0, 75.0), prev, sub_top, sub_bot)
+    assert in_safe_triangle(PointF.new(180.0, 160.0), prev, sub_top, sub_bot)
+
+    // Moving straight down/up or behind the previous cursor exits the triangle.
+    assert !in_safe_triangle(PointF.new(100.0, 140.0), prev, sub_top, sub_bot)
+    assert !in_safe_triangle(PointF.new(150.0, 40.0), prev, sub_top, sub_bot)
+    assert !in_safe_triangle(PointF.new(220.0, 100.0), prev, sub_top, sub_bot)
+
+    // Degenerate (zero-area) triangle never traps hover.
+    let col_top = PointF.new(200.0, 100.0)
+    let col_bot = PointF.new(200.0, 100.0)
+    assert !in_safe_triangle(PointF.new(150.0, 100.0), prev, col_top, col_bot)
+
+    let aim = MenuAim.new()
+    assert aim.prev_cursor is .None
+    aim.record(prev)
+    assert aim.prev_cursor == .Some(prev)
+    aim.clear()
+    assert aim.prev_cursor is .None
+}
+
+// ---------------------------------------------------------------------------
+// DragState, SplitDrag & ZoomPanState
+// ---------------------------------------------------------------------------
+
+test "drag threshold lifecycle" {
+    let d = DragState.default()
+    assert d.is_idle()
+    assert d.update(10.0, 10.0) == .Idle
+
+    // Small move under 4.0 px stays Pending and end() yields None.
+    d.begin(42, 100.0, 100.0)
+    assert d.is_pending()
+    assert d.update(102.0, 102.0) == .Pending // dist = sqrt(8) < 4
+    assert approx_eq(d.dx(), 2.0, 0.001)
+    assert approx_eq(d.dy(), 2.0, 0.001)
+    assert d.end() is .None
+    assert d.is_idle()
+
+    // Moving >= 4.0 px enters Active and end() returns payload id.
+    d.begin(7, 50.0, 50.0)
+    assert d.update(53.0, 54.0) == .Active // 3-4-5 triangle -> dist = 5.0
+    assert d.is_active()
+    let delta = d.delta()
+    assert approx_eq(delta.0, 3.0, 0.001)
+    assert approx_eq(delta.1, 4.0, 0.001)
+    assert approx_eq(d.distance(), 5.0, 0.001)
+    assert d.end() == .Some(7)
+    assert d.is_idle()
+    assert d.payload_id is .None
+
+    // Cancel clears an active drag without returning a payload.
+    d.begin(9, 0.0, 0.0)
+    assert d.update(10.0, 0.0) == .Active
+    d.cancel()
+    assert d.is_idle()
+    assert d.end() is .None
+}
+
+test "split drag clamping and sizes" {
+    let sp = SplitDrag.new(0.5, 100.0, 150.0)
+
+    // Ignored when not dragging.
+    assert approx_eq(sp.update(50.0, 500.0), 0.5, 0.001)
+
+    sp.begin()
+    // Clamp to min_a (100 / 500 = 0.2).
+    assert approx_eq(sp.update(20.0, 500.0), 0.2, 0.001)
+    let s1 = sp.sizes(500.0)
+    assert approx_eq(s1.a, 100.0, 0.01)
+    assert approx_eq(s1.b, 400.0, 0.01)
+
+    // Clamp to total - min_b (350 / 500 = 0.7).
+    assert approx_eq(sp.update(480.0, 500.0), 0.7, 0.001)
+    let s2 = sp.sizes(500.0)
+    assert approx_eq(s2.a, 350.0, 0.01)
+    assert approx_eq(s2.b, 150.0, 0.01)
+
+    // Container smaller than min_a + min_b falls back proportionally (100:150 = 0.4:0.6).
+    let small = sp.sizes(100.0)
+    assert approx_eq(small.a, 40.0, 0.01)
+    assert approx_eq(small.b, 60.0, 0.01)
+
+    sp.end()
+    assert !sp.dragging
+    assert approx_eq(sp.update(250.0, 500.0), 0.7, 0.001)
+
+    let zero = sp.sizes(0.0)
+    assert approx_eq(zero.a, 0.0, 0.001)
+    assert approx_eq(zero.b, 0.0, 0.001)
+}
+
+test "zoom pan zoom to point invariant" {
+    let zp = ZoomPanState.new(0.5, 4.0)
+    assert approx_eq(zp.scale, 1.0, 0.001)
+
+    zp.pan_by(20.0, -10.0)
+    let anchor_x: f32 = 150.0
+    let anchor_y: f32 = 80.0
+    let before = zp.screen_to_world(anchor_x, anchor_y)
+
+    zp.zoom_at(2.0, anchor_x, anchor_y)
+    assert approx_eq(zp.scale, 2.0, 0.001)
+    let after = zp.screen_to_world(anchor_x, anchor_y)
+    assert approx_eq(before.0, after.0, 0.001)
+    assert approx_eq(before.1, after.1, 0.001)
+
+    // Clamp at max_scale preserves pan without drifting.
+    let pan_x_before = zp.pan_x
+    let pan_y_before = zp.pan_y
+    zp.zoom_at(10.0, 300.0, 200.0)
+    assert approx_eq(zp.scale, 4.0, 0.001)
+    zp.zoom_at(10.0, 50.0, 50.0)
+    assert approx_eq(zp.scale, 4.0, 0.001)
+    let clamped_px = zp.pan_x
+    let clamped_py = zp.pan_y
+    zp.zoom_at(2.0, 999.0, 999.0)
+    assert approx_eq(zp.pan_x, clamped_px, 0.001)
+    assert approx_eq(zp.pan_y, clamped_py, 0.001)
+    // Make sure the first clamped zoom actually moved from scale 2 -> 4 around (300, 200).
+    assert !approx_eq(zp.pan_x, pan_x_before, 0.01) || !approx_eq(zp.pan_y, pan_y_before, 0.01)
+
+    // Non-positive factor is ignored.
+    zp.zoom_at(0.0, 100.0, 100.0)
+    assert approx_eq(zp.scale, 4.0, 0.001)
+    zp.zoom_at(-2.0, 100.0, 100.0)
+    assert approx_eq(zp.scale, 4.0, 0.001)
+
+    zp.reset()
+    assert approx_eq(zp.scale, 1.0, 0.001)
+    assert approx_eq(zp.pan_x, 0.0, 0.001)
+    assert approx_eq(zp.pan_y, 0.0, 0.001)
+}
+
+// ---------------------------------------------------------------------------
+// Navigation: NavStack, TabStripState, TableState, TreeState, ComboboxState
+// ---------------------------------------------------------------------------
+
+test "nav stack push pop replace reset" {
+    let nav = NavStack.with_root<str>("home")
+    assert !nav.can_go_back()
+    assert nav.len() == 1
+    assert nav.top_cloned() == .Some("home")
+    assert nav.pop() is .None
+
+    nav.push("list")
+    nav.push("detail")
+    assert nav.can_go_back()
+    assert nav.len() == 3
+    assert nav.top_cloned() == .Some("detail")
+
+    nav.replace("edit")
+    assert nav.len() == 3
+    assert nav.top_cloned() == .Some("edit")
+
+    assert nav.pop() == .Some("edit")
+    assert nav.top_cloned() == .Some("list")
+
+    nav.reset("settings")
+    assert nav.len() == 1
+    assert !nav.can_go_back()
+    assert nav.top_cloned() == .Some("settings")
+}
+
+test "tab strip close and move adjust active" {
+    let ts = TabStripState.empty()
+    assert ts.add_tab("a") == 0
+    assert ts.add_tab("b") == 1
+    assert ts.add_tab("c") == 2
+    assert ts.add_tab("d") == 3
+    assert ts.select(2) == 2 // "c"
+
+    // Close tab before active -> active decrements, still points at "c".
+    assert ts.close(0) == .Some("a")
+    assert ts.active == 1
+    assert ts.tabs[ts.active] == "c"
+
+    // Move "d" (2) before "b" (0) -> ["d", "b", "c"], active shifts to 2.
+    assert ts.move_tab(2, 0)
+    assert ts.active == 2
+    assert ts.tabs[ts.active] == "c"
+
+    // Close last active tab -> clamps to new last ("b").
+    assert ts.close(2) == .Some("c")
+    assert ts.active == 1
+    assert ts.tabs[ts.active] == "b"
+
+    // Next / prev wrap.
+    assert ts.next_tab() == 0
+    assert ts.prev_tab() == 1
+
+    // Close remaining tabs down to empty.
+    assert ts.close(9) is .None
+    assert ts.close(0) == .Some("d")
+    assert ts.close(0) == .Some("b")
+    assert ts.is_empty()
+    assert ts.active == 0
+}
+
+test "table state sort toggle and pagination" {
+    let tbl = TableState.new(10)
+    assert tbl.sort_col is .None
+    assert tbl.sort_asc
+
+    // New column sorts ascending; repeating toggles asc <-> desc.
+    tbl.toggle_sort(2)
+    assert tbl.sort_col == .Some(2)
+    assert tbl.sort_asc
+
+    tbl.toggle_sort(2)
+    assert tbl.sort_col == .Some(2)
+    assert !tbl.sort_asc
+
+    tbl.toggle_sort(2)
+    assert tbl.sort_col == .Some(2)
+    assert tbl.sort_asc
+
+    // Switching column resets to ascending.
+    tbl.toggle_sort(0)
+    assert tbl.sort_col == .Some(0)
+    assert tbl.sort_asc
+
+    // 3-state cycle: asc -> desc -> none.
+    tbl.cycle_sort(0)
+    assert tbl.sort_col == .Some(0)
+    assert !tbl.sort_asc
+    tbl.cycle_sort(0)
+    assert tbl.sort_col is .None
+
+    tbl.select_row(.Some(5))
+    assert tbl.selected_row == .Some(5)
+
+    assert tbl.total_pages(0) == 0
+    assert tbl.total_pages(1) == 1
+    assert tbl.total_pages(10) == 1
+    assert tbl.total_pages(25) == 3
+
+    assert tbl.page_range(25) == (0, 10)
+    assert tbl.next_page(25) == 1
+    assert tbl.page_range(25) == (10, 20)
+    assert tbl.next_page(25) == 2
+    assert tbl.page_range(25) == (20, 25)
+    assert tbl.next_page(25) == 2
+    assert tbl.prev_page() == 1
+}
+
+test "tree state expand collapse and select" {
+    let tree = TreeState.new()
+    assert !tree.is_expanded(1)
+    assert tree.toggle_expand(1)
+    assert tree.is_expanded(1)
+    // Expanding twice does not duplicate.
+    tree.expand(1)
+    assert tree.expanded.len() == 1
+
+    tree.expand(2)
+    assert tree.is_expanded(2)
+    assert !tree.toggle_expand(1)
+    assert !tree.is_expanded(1)
+    assert !tree.collapse(999)
+
+    tree.select(.Some(2))
+    assert tree.selected == .Some(2)
+
+    tree.collapse_all()
+    assert !tree.is_expanded(2)
+}
+
+test "combobox state query and wrap navigation" {
+    let cb = ComboboxState.new()
+    assert !cb.open
+    assert cb.active_idx == 0
+
+    cb.set_query("bl")
+    assert cb.open
+    assert cb.query == "bl"
+    assert cb.active_idx == 0
+
+    assert cb.move_next(3) == 1
+    assert cb.move_next(3) == 2
+    assert cb.move_next(3) == 0
+    assert cb.move_prev(3) == 2
+
+    cb.close_popup()
+    assert !cb.open
+    assert cb.active_idx == 0
+
+    cb.open_popup()
+    assert cb.open
+    assert cb.move_next(0) == 0
+    assert cb.move_prev(0) == 0
+}

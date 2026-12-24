@@ -1,0 +1,187 @@
+namespace bloodstained_core
+
+/// Fencing token produced by a monotonic [[Seq]].
+/// Token `0` represents "no attempt issued" (see [[Attempt.none]]).
+@derive(Copy, Eq, Show)
+pub struct Attempt {
+    pub token: u64,
+}
+
+/// Returns the sentinel empty token (`0`), which never matches a live attempt.
+pub fn Attempt.none() -> Attempt {
+    Attempt { token: 0u64 }
+}
+
+/// Wraps a raw sequence value as an [[Attempt]].
+pub fn Attempt.from_u64(token: u64) -> Attempt {
+    Attempt { token }
+}
+
+/// Returns the raw numeric token.
+pub fn Attempt.value(a: Attempt) -> u64 {
+    a.token
+}
+
+/// Returns `true` when this token was issued by a [[Seq]] (non-zero).
+pub fn Attempt.is_valid(a: Attempt) -> bool {
+    a.token != 0u64
+}
+
+/// Returns `true` when both tokens are valid (non-zero) and equal.
+pub fn Attempt.matches(a: Attempt, other: Attempt) -> bool {
+    a.token != 0u64 && a.token == other.token
+}
+
+/// Returns `true` when `a` is valid and matches `seq`'s latest issued token.
+pub fn Attempt.is_current(a: Attempt, seq: Seq) -> bool {
+    a.token != 0u64 && a.token == seq.current()
+}
+
+/// Monotonic `u64` sequence generator for fencing async replies and timers.
+@derive(Copy, Eq, Show)
+pub struct Seq {
+    priv current_val: u64 = 0u64,
+}
+
+/// Creates a new sequence starting at `0`. The first [[Seq.next]] call yields `1`.
+pub fn Seq.new() -> Seq {
+    Seq { current_val: 0u64 }
+}
+
+/// Returns the most recently issued numeric value (`0` before the first [[Seq.next]]).
+pub fn Seq.current(s: Seq) -> u64 {
+    s.current_val
+}
+
+/// Returns the most recently issued [[Attempt]] ([[Attempt.none]] before the first [[Seq.next]]).
+pub fn Seq.current_attempt(s: Seq) -> Attempt {
+    Attempt { token: s.current_val }
+}
+
+/// Advances the sequence monotonically and returns a fresh non-zero [[Attempt]].
+/// On `u64` wraparound, `0` is skipped so issued tokens remain valid.
+pub fn Seq.next(mut s: Seq) -> Attempt {
+    let next_val = if s.current_val == 18446744073709551615u64 {
+        1u64
+    } else {
+        s.current_val + 1u64
+    }
+    s.current_val = next_val
+    Attempt { token: next_val }
+}
+
+/// Advances the sequence monotonically and returns the raw `u64` value.
+pub fn Seq.advance(mut s: Seq) -> u64 {
+    s.next().token
+}
+
+/// Returns `true` when `attempt` matches the latest token issued by `s`.
+pub fn Seq.is_current(s: Seq, attempt: Attempt) -> bool {
+    attempt.token != 0u64 && attempt.token == s.current_val
+}
+
+/// Explicit FIFO effect queue returned by state-machine `step(state, event) -> Effects<E>`.
+/// May be growable (default) or bounded by `max_len`.
+pub struct Effects<E> {
+    priv items: Vec<E>,
+    priv max_len: Option<u64>,
+    priv dropped: u64,
+}
+
+/// Creates an empty growable effect queue.
+pub fn Effects.new<E>() -> Effects<E> {
+    Effects { items: [], max_len: .None, dropped: 0u64 }
+}
+
+/// Creates an empty growable effect queue with preallocated capacity.
+pub fn Effects.with_capacity<E>(cap: u64) -> Effects<E> {
+    Effects { items: Vec.with_capacity(cap), max_len: .None, dropped: 0u64 }
+}
+
+/// Creates an empty bounded effect queue that stores at most `max_len` effects.
+pub fn Effects.bounded<E>(max_len: u64) -> Effects<E> {
+    Effects { items: Vec.with_capacity(max_len), max_len: .Some(max_len), dropped: 0u64 }
+}
+
+/// Returns the number of queued effects.
+pub fn Effects.len<E>(q: Effects<E>) -> u64 {
+    q.items.len()
+}
+
+/// Returns `true` when the queue holds no effects.
+pub fn Effects.is_empty<E>(q: Effects<E>) -> bool {
+    q.items.is_empty()
+}
+
+/// Returns the configured capacity bound, or `.None` when growable.
+pub fn Effects.max_len<E>(q: Effects<E>) -> Option<u64> {
+    q.max_len
+}
+
+/// Returns `true` when the queue is bounded and currently at `max_len`.
+pub fn Effects.is_full<E>(q: Effects<E>) -> bool {
+    match q.max_len {
+        .Some(limit) => q.items.len() >= limit,
+        .None => false,
+    }
+}
+
+/// Returns how many effects were rejected/dropped due to the queue bound.
+pub fn Effects.dropped<E>(q: Effects<E>) -> u64 {
+    q.dropped
+}
+
+/// Enqueues `effect`. When bounded and full, records a drop and leaves the queue unchanged.
+pub fn Effects.push<E>(mut q: Effects<E>, move effect: E) {
+    if q.is_full() {
+        q.dropped = q.dropped + 1u64
+        return
+    }
+    q.items.push(move effect)
+}
+
+/// Attempts to enqueue `effect`, returning `false` without storing if bounded and full.
+pub fn Effects.try_push<E>(mut q: Effects<E>, move effect: E) -> bool {
+    if q.is_full() {
+        q.dropped = q.dropped + 1u64
+        return false
+    }
+    q.items.push(move effect)
+    true
+}
+
+/// Borrows the effect at `index` without cloning, or `.None` if out of bounds.
+pub fn Effects.get_view<E>(q: Effects<E>, index: u64) -> Option<view E> {
+    q.items.get_view(index)
+}
+
+/// Returns a cloned copy of the effect at `index`, or fails `NotFound` if out of bounds.
+pub fn Effects.get<E: std.Clone>(q: Effects<E>, index: u64) -> E fails { NotFound } {
+    q.items.get(index)?
+}
+
+/// Borrows all queued effects in FIFO order.
+pub fn Effects.items_view<E>(q: Effects<E>) -> [E] {
+    q.items.view_of()
+}
+
+/// Moves all queued effects out in FIFO order, leaving `q` empty.
+/// Also resets the dropped counter.
+pub fn Effects.drain<E: std.Storable>(mut q: Effects<E>) -> Vec<E> {
+    q.dropped = 0u64
+    std.mem.replace(mut q.items, [])
+}
+
+/// Removes all queued effects and resets the dropped counter.
+pub fn Effects.clear<E>(mut q: Effects<E>) {
+    q.items.clear()
+    q.dropped = 0u64
+}
+
+/// Moves all effects from `other` onto the end of `q`, respecting `q`'s bound if any.
+pub fn Effects.extend<E>(mut q: Effects<E>, move other: Effects<E>) {
+    for eff in move other.items {
+        q.push(move eff)
+    }
+    q.dropped = q.dropped + other.dropped
+}

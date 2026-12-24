@@ -1,0 +1,301 @@
+namespace bloodstained_i18n
+
+test "parse_locale normalizes BCP-47 tags" {
+    let en = parse_locale("en")
+    assert en.language == "en"
+    assert en.script == ""
+    assert en.r#region == ""
+    assert en.to_tag() == "en"
+
+    let en_us = parse_locale("EN-us")
+    assert en_us.language == "en"
+    assert en_us.script == ""
+    assert en_us.r#region == "US"
+    assert en_us.to_tag() == "en-US"
+
+    let en_gb = parse_locale("en_gb")
+    assert en_gb.language == "en"
+    assert en_gb.r#region == "GB"
+    assert en_gb.to_tag() == "en-GB"
+
+    let zh = parse_locale("ZH_hans_cn")
+    assert zh.language == "zh"
+    assert zh.script == "Hans"
+    assert zh.r#region == "CN"
+    assert zh.to_tag() == "zh-Hans-CN"
+
+    let fr = parse_locale("fr-FR")
+    assert fr.to_tag() == "fr-FR"
+    let ru = parse_locale("ru-RU")
+    assert ru.to_tag() == "ru-RU"
+    let ar = parse_locale("ar-EG")
+    assert ar.to_tag() == "ar-EG"
+
+    let m49 = parse_locale("es-419")
+    assert m49.language == "es"
+    assert m49.r#region == "419"
+    assert m49.to_tag() == "es-419"
+
+    let ext = parse_locale("  en-US-u-ca-gregory  ")
+    assert ext.language == "en"
+    assert ext.r#region == "US"
+    assert ext.to_tag() == "en-US"
+}
+
+test "locale fallback_chain" {
+    let zh = parse_locale("zh-Hans-CN").fallback_chain()
+    assert zh.len() == 3u64
+    assert zh[0] == "zh-Hans-CN"
+    assert zh[1] == "zh-Hans"
+    assert zh[2] == "zh"
+
+    let zh_s = parse_locale("zh-Hans").fallback_chain()
+    assert zh_s.len() == 2u64
+    assert zh_s[0] == "zh-Hans"
+    assert zh_s[1] == "zh"
+
+    let en_gb = parse_locale("en_GB").fallback_chain()
+    assert en_gb.len() == 2u64
+    assert en_gb[0] == "en-GB"
+    assert en_gb[1] == "en"
+
+    let en = parse_locale("en").fallback_chain()
+    assert en.len() == 1u64
+    assert en[0] == "en"
+
+    let empty = parse_locale("").fallback_chain()
+    assert empty.is_empty()
+}
+
+test "cardinal_plural rules for en/de/nl/es/it and fr/pt" {
+    assert cardinal_plural("en", 0) == .Other
+    assert cardinal_plural("en", 1) == .One
+    assert cardinal_plural("en", 2) == .Other
+    assert cardinal_plural("en-US", -1) == .One
+    assert cardinal_plural("de", 1) == .One
+    assert cardinal_plural("de", 5) == .Other
+    assert cardinal_plural("nl", 1) == .One
+    assert cardinal_plural("es", 0) == .Other
+    assert cardinal_plural("it", 1) == .One
+
+    // French and Portuguese treat 0 and 1 as One
+    assert cardinal_plural("fr", 0) == .One
+    assert cardinal_plural("fr", 1) == .One
+    assert cardinal_plural("fr", 2) == .Other
+    assert cardinal_plural("pt", 0) == .One
+    assert cardinal_plural("pt", 1) == .One
+    assert cardinal_plural("pt", 3) == .Other
+}
+
+test "cardinal_plural rules for Slavic, Arabic, and East Asian" {
+    // Russian / Ukrainian
+    assert cardinal_plural("ru", 0) == .Many
+    assert cardinal_plural("ru", 1) == .One
+    assert cardinal_plural("ru", 2) == .Few
+    assert cardinal_plural("ru", 4) == .Few
+    assert cardinal_plural("ru", 5) == .Many
+    assert cardinal_plural("ru", 11) == .Many
+    assert cardinal_plural("ru", 12) == .Many
+    assert cardinal_plural("ru", 14) == .Many
+    assert cardinal_plural("ru", 21) == .One
+    assert cardinal_plural("ru", 22) == .Few
+    assert cardinal_plural("ru", 25) == .Many
+    assert cardinal_plural("ru", 111) == .Many
+    assert cardinal_plural("uk", 24) == .Few
+
+    // Polish
+    assert cardinal_plural("pl", 0) == .Many
+    assert cardinal_plural("pl", 1) == .One
+    assert cardinal_plural("pl", 2) == .Few
+    assert cardinal_plural("pl", 4) == .Few
+    assert cardinal_plural("pl", 5) == .Many
+    assert cardinal_plural("pl", 12) == .Many
+    assert cardinal_plural("pl", 21) == .Many
+    assert cardinal_plural("pl", 22) == .Few
+    assert cardinal_plural("pl", 25) == .Many
+
+    // Czech / Slovak
+    assert cardinal_plural("cs", 0) == .Other
+    assert cardinal_plural("cs", 1) == .One
+    assert cardinal_plural("cs", 3) == .Few
+    assert cardinal_plural("cs", 5) == .Other
+    assert cardinal_plural("sk", 4) == .Few
+
+    // Arabic
+    assert cardinal_plural("ar", 0) == .Zero
+    assert cardinal_plural("ar", 1) == .One
+    assert cardinal_plural("ar", 2) == .Two
+    assert cardinal_plural("ar", 3) == .Few
+    assert cardinal_plural("ar", 10) == .Few
+    assert cardinal_plural("ar", 11) == .Many
+    assert cardinal_plural("ar", 99) == .Many
+    assert cardinal_plural("ar", 100) == .Other
+    assert cardinal_plural("ar", 102) == .Other
+    assert cardinal_plural("ar", 103) == .Few
+    assert cardinal_plural("ar", 115) == .Many
+
+    // East Asian always Other
+    assert cardinal_plural("ja", 0) == .Other
+    assert cardinal_plural("ja", 1) == .Other
+    assert cardinal_plural("zh", 1) == .Other
+    assert cardinal_plural("ko", 2) == .Other
+    assert cardinal_plural("vi", 1) == .Other
+    assert cardinal_plural("th", 5) == .Other
+}
+
+test "ordinal_plural CLDR rules" {
+    assert ordinal_plural("en", 0) == .Other
+    assert ordinal_plural("en", 1) == .One
+    assert ordinal_plural("en", 2) == .Two
+    assert ordinal_plural("en", 3) == .Few
+    assert ordinal_plural("en", 4) == .Other
+    assert ordinal_plural("en", 11) == .Other
+    assert ordinal_plural("en", 12) == .Other
+    assert ordinal_plural("en", 13) == .Other
+    assert ordinal_plural("en", 21) == .One
+    assert ordinal_plural("en", 22) == .Two
+    assert ordinal_plural("en", 23) == .Few
+    assert ordinal_plural("en", 111) == .Other
+    assert ordinal_plural("en", 112) == .Other
+    assert ordinal_plural("en", 113) == .Other
+
+    assert ordinal_plural("fr", 1) == .One
+    assert ordinal_plural("fr", 2) == .Other
+    assert ordinal_plural("it", 8) == .Many
+    assert ordinal_plural("it", 11) == .Many
+    assert ordinal_plural("it", 2) == .Other
+    assert ordinal_plural("uk", 3) == .Few
+    assert ordinal_plural("uk", 13) == .Other
+    assert ordinal_plural("ja", 1) == .Other
+}
+
+test "format_int and format_fixed locale separators" {
+    let en = parse_locale("en-US")
+    let de = parse_locale("de-DE")
+    let es = parse_locale("es-ES")
+    let fr = parse_locale("fr-FR")
+    let ru = parse_locale("ru-RU")
+
+    assert format_int(en, 0) == "0"
+    assert format_int(en, 999) == "999"
+    assert format_int(en, 1234567) == "1,234,567"
+    assert format_int(en, -1234567) == "-1,234,567"
+    assert format_int(de, 1234567) == "1.234.567"
+    assert format_int(es, 1234567) == "1.234.567"
+    assert format_int(fr, 1234567) == "1 234 567"
+    assert format_int(ru, 1234567) == "1 234 567"
+
+    assert format_fixed(en, 1234.5, 2u8) == "1,234.50"
+    assert format_fixed(de, 1234.5, 2u8) == "1.234,50"
+    assert format_fixed(fr, 1234.5, 2u8) == "1 234,50"
+    assert format_fixed(en, -42.0, 0u8) == "-42"
+    assert format_fixed(en, -0.0, 2u8) == "0.00"
+    assert format_number(en, 0.256, .Percent, 1u8) == "25.6%"
+    assert format_number(en, 1234.5, .Decimal, 2u8) == "1,234.50"
+    assert format_number(en, 3400000.0, .Compact, 1u8) == "3.4M"
+}
+
+test "format_currency and format_compact" {
+    let en = parse_locale("en-US")
+    let de = parse_locale("de-DE")
+    let ja = parse_locale("ja-JP")
+
+    assert format_currency(en, 1234.5, "USD") == "$1,234.50"
+    assert format_currency(de, 1234.5, "EUR") == "€1.234,50"
+    assert format_currency(en, 99.0, "GBP") == "£99.00"
+    assert format_currency(ja, 1200.0, "JPY") == "¥1,200"
+    assert format_currency(en, -12.5, "USD") == "-$12.50"
+
+    assert format_compact(en, 950) == "950"
+    assert format_compact(en, 1000) == "1K"
+    assert format_compact(en, 1200) == "1.2K"
+    assert format_compact(en, 3400000) == "3.4M"
+    assert format_compact(en, 5600000000) == "5.6B"
+    assert format_compact(en, -1200) == "-1.2K"
+    assert format_compact(de, 1200) == "1,2K"
+}
+
+test "format_list locale conjunctions" {
+    let en = parse_locale("en")
+    let fr = parse_locale("fr")
+    let de = parse_locale("de")
+    let es = parse_locale("es")
+
+    let empty: Vec<str> = []
+    let one: Vec<str> = ["A"]
+    let two: Vec<str> = ["A", "B"]
+    let three: Vec<str> = ["A", "B", "C"]
+
+    assert format_list(en, empty.view_of(), .And) == ""
+    assert format_list(en, one.view_of(), .And) == "A"
+    assert format_list(en, two.view_of(), .And) == "A and B"
+    assert format_list(en, two.view_of(), .Or) == "A or B"
+    assert format_list(en, three.view_of(), .And) == "A, B, and C"
+    assert format_list(en, three.view_of(), .Or) == "A, B, or C"
+    assert format_list(fr, three.view_of(), .And) == "A, B et C"
+    assert format_list(de, three.view_of(), .Or) == "A, B oder C"
+    assert format_list(es, three.view_of(), .And) == "A, B y C"
+}
+
+test "format_relative_seconds past future and now" {
+    let en = parse_locale("en")
+    let fr = parse_locale("fr")
+    let de = parse_locale("de")
+    let es = parse_locale("es")
+
+    assert format_relative_seconds(en, 0) == "just now"
+    assert format_relative_seconds(en, 2) == "just now"
+    assert format_relative_seconds(en, -30) == "30 seconds ago"
+    assert format_relative_seconds(en, 60) == "in 1 minute"
+    assert format_relative_seconds(en, -300) == "5 minutes ago"
+    assert format_relative_seconds(en, 7200) == "in 2 hours"
+    assert format_relative_seconds(en, -259200) == "3 days ago"
+    assert format_relative_seconds(fr, -300) == "il y a 5 minutes"
+    assert format_relative_seconds(de, 7200) == "in 2 Stunden"
+    assert format_relative_seconds(es, 0) == "ahora mismo"
+}
+
+test "MessageCatalog lookup fallback interpolation and plurals" {
+    let cat = MessageCatalog.new("en")
+    cat.add("en", "greeting", "Hello, {name}!")
+    cat.add("en-GB", "color", "colour")
+    cat.add("en", "color", "color")
+    cat.add("fr", "greeting", "Bonjour, {name} !")
+    cat.add("en", "escaped", "literal {{name}} for {name}")
+
+    cat.add_plural("en", "items", PluralForms.one_other("{count} item in {box}", "{count} items in {box}"))
+    cat.add_plural("ru", "files", PluralForms {
+        zero: "",
+        one: "{count} файл",
+        two: "",
+        few: "{count} файла",
+        many: "{count} файлов",
+        other: "{count} файлов",
+    })
+
+    let en_gb = parse_locale("en-GB")
+    let fr_ca = parse_locale("fr-CA")
+    let de = parse_locale("de")
+    let ru = parse_locale("ru-RU")
+
+    let name_vars: Vec<(str, str)> = [("name", "Ada")]
+    assert cat.translate(en_gb, "color", []) == "colour"
+    assert cat.translate(parse_locale("en-US"), "color", []) == "color"
+    assert cat.translate(en_gb, "greeting", name_vars.view_of()) == "Hello, Ada!"
+    assert cat.translate(fr_ca, "greeting", name_vars.view_of()) == "Bonjour, Ada !"
+    assert cat.translate(de, "greeting", name_vars.view_of()) == "Hello, Ada!"
+    assert cat.translate(de, "missing.key", []) == "missing.key"
+    assert cat.translate(en_gb, "escaped", name_vars.view_of()) == "literal {name} for Ada"
+    assert cat.translate(en_gb, "greeting", []) == "Hello, {name}!"
+    assert cat.has(en_gb, "color")
+    assert !cat.has(en_gb, "nope")
+
+    let box_vars: Vec<(str, str)> = [("box", "inbox")]
+    assert cat.translate_plural(en_gb, "items", 1, box_vars.view_of()) == "1 item in inbox"
+    assert cat.translate_plural(en_gb, "items", 1234, box_vars.view_of()) == "1,234 items in inbox"
+    assert cat.translate_plural(ru, "files", 1, []) == "1 файл"
+    assert cat.translate_plural(ru, "files", 3, []) == "3 файла"
+    assert cat.translate_plural(ru, "files", 11, []) == "11 файлов"
+    assert cat.translate_plural(ru, "files", 21, []) == "21 файл"
+    assert cat.translate_plural(ru, "unknown", 5, []) == "unknown"
+}

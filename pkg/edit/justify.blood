@@ -1,0 +1,480 @@
+namespace bloodstained_edit
+
+/// Kind of item in a Knuth–Plass paragraph stream.
+@derive(Copy, Eq)
+pub enum JustifyItemKind {
+    Word,
+    Glue,
+    Penalty,
+}
+
+/// An element of a Knuth–Plass paragraph stream (box, glue, or penalty).
+@derive(Copy)
+pub struct JustifyItem {
+    pub kind: JustifyItemKind,
+    pub width: f32,
+    pub stretch: f32,
+    pub shrink: f32,
+    pub penalty: f32,
+}
+
+/// A word box of fixed `width`.
+pub fn JustifyItem.word(width: f32) -> JustifyItem {
+    JustifyItem { kind: .Word, width, stretch: 0.0, shrink: 0.0, penalty: 0.0 }
+}
+
+/// Inter-word glue with natural `width`, stretchability, and shrinkability.
+pub fn JustifyItem.glue(width: f32, stretch: f32, shrink: f32) -> JustifyItem {
+    JustifyItem { kind: .Glue, width, stretch, shrink, penalty: 0.0 }
+}
+
+/// A break penalty item (e.g. soft hyphen or forced break when `penalty <= -1000.0`).
+pub fn JustifyItem.penalty(width: f32, penalty: f32) -> JustifyItem {
+    JustifyItem { kind: .Penalty, width, stretch: 0.0, shrink: 0.0, penalty }
+}
+
+/// A forced paragraph break penalty.
+pub fn JustifyItem.forced_break() -> JustifyItem {
+    JustifyItem { kind: .Penalty, width: 0.0, stretch: 0.0, shrink: 0.0, penalty: -1000.0 }
+}
+
+/// A single broken line produced by paragraph justification.
+@derive(Copy)
+pub struct JustifyLine {
+    /// Inclusive index of the first word on this line.
+    pub start_word: u64,
+    /// Exclusive index past the last word on this line.
+    pub end_word: u64,
+    /// Resolved inter-word spacing width for this line.
+    pub word_spacing: f32,
+    /// Line badness (0.0 for exact fit or ragged last line).
+    pub badness: f32,
+}
+
+/// Parameters controlling Knuth–Plass stretch/shrink tolerances.
+@derive(Copy)
+pub struct JustifyOptions {
+    /// Fraction of `space_w` that inter-word space may stretch comfortably (ratio = 1.0).
+    pub stretch_ratio: f32,
+    /// Fraction of `space_w` that inter-word space may shrink before overflow.
+    pub shrink_ratio: f32,
+    /// Whether the final line is left ragged with zero badness penalty.
+    pub ragged_last: bool,
+}
+
+/// Standard Knuth–Plass-like defaults (stretch 0.5, shrink 0.33333334, ragged last line).
+pub fn JustifyOptions.default_opts() -> JustifyOptions {
+    JustifyOptions {
+        stretch_ratio: 0.5,
+        shrink_ratio: 0.33333334,
+        ragged_last: true,
+    }
+}
+
+/// Computes the sum of squared badness (demerits) across all lines.
+pub fn total_demerits(lines: [JustifyLine]) -> f64 {
+    let acc: f64 = 0.0
+    for line in lines {
+        let b: f64 = line.badness.to_f64()
+        acc = acc + b * b
+    }
+    acc
+}
+
+/// Computes Knuth–Plass badness from slack, available stretch/shrink, and whether
+/// this line is a ragged last line or single-word fallback.
+fn line_metrics(
+    natural_w: f32,
+    max_w: f32,
+    space_w: f32,
+    gaps: u64,
+    opts: JustifyOptions,
+    is_last: bool,
+) -> (bool, f32, f32) {
+    let slack: f32 = max_w - natural_w
+    let gaps_f: f32 = gaps.to_f32()
+
+    // Single-word line: always allowed as fallback when word exceeds max_w.
+    if gaps == 0 {
+        if is_last && opts.ragged_last && natural_w <= max_w {
+            return (true, space_w, 0.0)
+        }
+        if natural_w > max_w {
+            return (true, space_w, 10000.0)
+        }
+        let ratio: f32 = if space_w > 0.0 { slack / space_w } else { slack }
+        let capped: f32 = if ratio > 20.0 { 20.0 } else { ratio }
+        let b: f32 = 100.0 * capped * capped * capped
+        return (true, space_w, b)
+    }
+
+    // Ragged last line: zero penalty when it fits within max_w.
+    if is_last && opts.ragged_last {
+        if natural_w <= max_w {
+            return (true, space_w, 0.0)
+        }
+        // Check if shrinking still fits the last line.
+        let max_shrink: f32 = gaps_f * space_w * opts.shrink_ratio
+        if natural_w - max_shrink <= max_w {
+            let needed: f32 = natural_w - max_w
+            let r: f32 = if max_shrink > 0.0 { needed / max_shrink } else { 0.0 }
+            let spacing: f32 = space_w - needed / gaps_f
+            return (true, spacing, 100.0 * r * r * r)
+        }
+        return (false, space_w, 1000000.0)
+    }
+
+    if slack >= 0.0 {
+        let max_stretch: f32 = gaps_f * space_w * opts.stretch_ratio
+        let ratio: f32 = if max_stretch > 0.0 { slack / max_stretch } else { 0.0 }
+        let badness: f32 = 100.0 * ratio * ratio * ratio
+        let spacing: f32 = space_w + slack / gaps_f
+        return (true, spacing, badness)
+    }
+
+    // Negative slack: line needs shrinking.
+    let needed_shrink: f32 = 0.0 - slack
+    let max_shrink: f32 = gaps_f * space_w * opts.shrink_ratio
+    if needed_shrink > max_shrink {
+        return (false, space_w, 1000000.0)
+    }
+    let ratio: f32 = if max_shrink > 0.0 { needed_shrink / max_shrink } else { 0.0 }
+    let badness: f32 = 100.0 * ratio * ratio * ratio
+    let spacing: f32 = space_w - needed_shrink / gaps_f
+    (true, spacing, badness)
+}
+
+/// Converts word widths and inter-word glue parameters into a `Vec<JustifyItem>`.
+pub fn build_justify_items(
+    word_widths: [f32],
+    space_w: f32,
+    stretch: f32,
+    shrink: f32,
+) -> Vec<JustifyItem> {
+    let n: u64 = word_widths.len()
+    let items: Vec<JustifyItem> = Vec.with_capacity<JustifyItem>(if n == 0 { 0 } else { n * 2 - 1 })
+    for i in 0..n {
+        if i > 0 {
+            items.push(JustifyItem.glue(space_w, stretch, shrink))
+        }
+        items.push(JustifyItem.word(word_widths[i]))
+    }
+    items
+}
+
+/// Exact total-fit Knuth–Plass dynamic programming line breaker with custom options.
+/// Minimizes the sum of squared line badness across the paragraph, with ragged zero-penalty
+/// last line when `opts.ragged_last` is true, and clean single-word fallback when a word
+/// exceeds `max_w`.
+pub fn justify_paragraph_with(
+    word_widths: [f32],
+    space_w: f32,
+    max_w: f32,
+    opts: JustifyOptions,
+) -> Vec<JustifyLine> {
+    let n: u64 = word_widths.len()
+    if n == 0 {
+        return Vec.new<JustifyLine>()
+    }
+
+    // Prefix sum of word widths so any range [i, j) is O(1).
+    let prefix: Vec<f32> = Vec.with_capacity<f32>(n + 1)
+    prefix.push(0.0)
+    let running: f32 = 0.0
+    for i in 0..n {
+        running = running + word_widths[i]
+        prefix.push(running)
+    }
+
+    let dp: Vec<f64> = Vec.filled<f64>(n + 1, 0.0)
+    let reachable: Vec<bool> = Vec.filled<bool>(n + 1, false)
+    let prev: Vec<u64> = Vec.filled<u64>(n + 1, 0)
+    let chosen_spacing: Vec<f32> = Vec.filled<f32>(n + 1, space_w)
+    let chosen_badness: Vec<f32> = Vec.filled<f32>(n + 1, 0.0)
+    reachable[0] = true
+
+    for j in 1..=n {
+        let is_last: bool = j == n
+        let best_cost: f64 = 0.0
+        let found: bool = false
+        let best_i: u64 = 0
+        let best_spacing: f32 = space_w
+        let best_badness: f32 = 0.0
+
+        for i in 0..j {
+            if !reachable[i] {
+                continue
+            }
+            let sum_words: f32 = prefix[j] - prefix[i]
+            let gaps: u64 = j - i - 1
+            let natural_w: f32 = sum_words + gaps.to_f32() * space_w
+            let (ok, spacing, badness) = line_metrics(natural_w, max_w, space_w, gaps, opts, is_last)
+            if !ok {
+                continue
+            }
+            let b64: f64 = badness.to_f64()
+            let cost: f64 = dp[i] + b64 * b64
+            if !found || cost < best_cost {
+                found = true
+                best_cost = cost
+                best_i = i
+                best_spacing = spacing
+                best_badness = badness
+            }
+        }
+
+        if found {
+            reachable[j] = true
+            dp[j] = best_cost
+            prev[j] = best_i
+            chosen_spacing[j] = best_spacing
+            chosen_badness[j] = best_badness
+        }
+    }
+
+    // Reconstruct optimal path backwards; fall back to greedy if somehow unreachable.
+    if !reachable[n] {
+        return justify_paragraph_greedy(word_widths, space_w, max_w)
+    }
+
+    let lines: Vec<JustifyLine> = Vec.new<JustifyLine>()
+    let cur: u64 = n
+    while cur > 0 {
+        let start: u64 = prev[cur]
+        lines.push(JustifyLine {
+            start_word: start,
+            end_word: cur,
+            word_spacing: chosen_spacing[cur],
+            badness: chosen_badness[cur],
+        })
+        cur = start
+    }
+    lines.reverse()
+    lines
+}
+
+/// Pure-Blood Knuth–Plass total-fit paragraph line breaking with default options.
+pub fn justify_paragraph(word_widths: [f32], space_w: f32, max_w: f32) -> Vec<JustifyLine> {
+    justify_paragraph_with(word_widths, space_w, max_w, JustifyOptions.default_opts())
+}
+
+/// Greedy first-fit line breaker for fallback and comparison against Knuth–Plass.
+pub fn justify_paragraph_greedy(word_widths: [f32], space_w: f32, max_w: f32) -> Vec<JustifyLine> {
+    let n: u64 = word_widths.len()
+    let lines: Vec<JustifyLine> = Vec.new<JustifyLine>()
+    if n == 0 {
+        return lines
+    }
+    let opts: JustifyOptions = JustifyOptions.default_opts()
+    let start: u64 = 0
+    while start < n {
+        let line_w: f32 = word_widths[start]
+        let end: u64 = start + 1
+        while end < n {
+            let next_w: f32 = line_w + space_w + word_widths[end]
+            if next_w <= max_w {
+                line_w = next_w
+                end = end + 1
+            } else {
+                break
+            }
+        }
+        let gaps: u64 = end - start - 1
+        let is_last: bool = end == n
+        let (_, spacing, badness) = line_metrics(line_w, max_w, space_w, gaps, opts, is_last)
+        lines.push(JustifyLine {
+            start_word: start,
+            end_word: end,
+            word_spacing: spacing,
+            badness,
+        })
+        start = end
+    }
+    lines
+}
+
+/// Runs total-fit Knuth–Plass line breaking over an explicit `JustifyItem` stream.
+/// `start_word` and `end_word` in returned lines are 0-based word (`.Word` item) indices.
+/// Supports variable per-glue stretch/shrink and forced breaks (`penalty <= -1000.0`).
+pub fn justify_items(items: [JustifyItem], max_w: f32) -> Vec<JustifyLine> {
+    let m: u64 = items.len()
+    if m == 0 {
+        return Vec.new<JustifyLine>()
+    }
+
+    // Collect word indices and prefix sums of width/stretch/shrink up to each item.
+    let word_count: u64 = 0
+    let word_item_idx: Vec<u64> = Vec.new<u64>()
+    let prefix_w: Vec<f32> = Vec.with_capacity<f32>(m + 1)
+    let prefix_stretch: Vec<f32> = Vec.with_capacity<f32>(m + 1)
+    let prefix_shrink: Vec<f32> = Vec.with_capacity<f32>(m + 1)
+    prefix_w.push(0.0)
+    prefix_stretch.push(0.0)
+    prefix_shrink.push(0.0)
+
+    let acc_w: f32 = 0.0
+    let acc_st: f32 = 0.0
+    let acc_sh: f32 = 0.0
+    for idx in 0..m {
+        let it: JustifyItem = items[idx]
+        if it.kind is .Word {
+            word_item_idx.push(idx)
+            word_count = word_count + 1
+        }
+        acc_w = acc_w + it.width
+        acc_st = acc_st + it.stretch
+        acc_sh = acc_sh + it.shrink
+        prefix_w.push(acc_w)
+        prefix_stretch.push(acc_st)
+        prefix_shrink.push(acc_sh)
+    }
+
+    if word_count == 0 {
+        return Vec.new<JustifyLine>()
+    }
+
+    // Check if there is a forced break strictly between word i and word i+1.
+    let forced_after: Vec<bool> = Vec.filled<bool>(word_count, false)
+    for wi in 0..word_count {
+        let lo: u64 = word_item_idx[wi] + 1
+        let hi: u64 = if wi + 1 < word_count { word_item_idx[wi + 1] } else { m }
+        for k in lo..hi {
+            let it: JustifyItem = items[k]
+            if it.kind is .Penalty && it.penalty <= -1000.0 {
+                forced_after[wi] = true
+            }
+        }
+    }
+
+    let dp: Vec<f64> = Vec.filled<f64>(word_count + 1, 0.0)
+    let reachable: Vec<bool> = Vec.filled<bool>(word_count + 1, false)
+    let prev: Vec<u64> = Vec.filled<u64>(word_count + 1, 0)
+    let chosen_spacing: Vec<f32> = Vec.filled<f32>(word_count + 1, 0.0)
+    let chosen_badness: Vec<f32> = Vec.filled<f32>(word_count + 1, 0.0)
+    reachable[0] = true
+
+    for j in 1..=word_count {
+        let is_last: bool = j == word_count || forced_after[j - 1]
+        let found: bool = false
+        let best_cost: f64 = 0.0
+        let best_i: u64 = 0
+        let best_spacing: f32 = 0.0
+        let best_badness: f32 = 0.0
+
+        for i in 0..j {
+            if !reachable[i] {
+                continue
+            }
+            // Reject lines that cross a forced break before the last word.
+            let crosses_forced: bool = false
+            for w in i..(j - 1) {
+                if forced_after[w] {
+                    crosses_forced = true
+                    break
+                }
+            }
+            if crosses_forced {
+                continue
+            }
+
+            let lo: u64 = word_item_idx[i]
+            let hi: u64 = word_item_idx[j - 1] + 1
+            let natural_w: f32 = prefix_w[hi] - prefix_w[lo]
+            let stretch: f32 = prefix_stretch[hi] - prefix_stretch[lo]
+            let shrink: f32 = prefix_shrink[hi] - prefix_shrink[lo]
+            let gaps: u64 = j - i - 1
+
+            // Sum glue widths to compute average natural space width.
+            let glue_w: f32 = 0.0
+            for k in lo..hi {
+                if items[k].kind is .Glue {
+                    glue_w = glue_w + items[k].width
+                }
+            }
+            let avg_space: f32 = if gaps > 0 { glue_w / gaps.to_f32() } else { 0.0 }
+            let slack: f32 = max_w - natural_w
+
+            let ok: bool = true
+            let spacing: f32 = avg_space
+            let badness: f32 = 0.0
+
+            if gaps == 0 {
+                if is_last && natural_w <= max_w {
+                    badness = 0.0
+                } else if natural_w > max_w {
+                    badness = 10000.0
+                } else {
+                    let r: f32 = if max_w > 0.0 { slack / max_w } else { 0.0 }
+                    let cap: f32 = if r > 20.0 { 20.0 } else { r }
+                    badness = 100.0 * cap * cap * cap * 8.0
+                }
+            } else if is_last && natural_w <= max_w {
+                badness = 0.0
+                spacing = avg_space
+            } else if slack >= 0.0 {
+                let r: f32 = if stretch > 0.0 { slack / stretch } else { 0.0 }
+                badness = 100.0 * r * r * r
+                spacing = avg_space + slack / gaps.to_f32()
+            } else {
+                let needed: f32 = 0.0 - slack
+                if needed > shrink {
+                    ok = false
+                } else {
+                    let r: f32 = if shrink > 0.0 { needed / shrink } else { 0.0 }
+                    badness = 100.0 * r * r * r
+                    spacing = avg_space - needed / gaps.to_f32()
+                }
+            }
+
+            if !ok {
+                continue
+            }
+            let b64: f64 = badness.to_f64()
+            let cost: f64 = dp[i] + b64 * b64
+            if !found || cost < best_cost {
+                found = true
+                best_cost = cost
+                best_i = i
+                best_spacing = spacing
+                best_badness = badness
+            }
+        }
+
+        if found {
+            reachable[j] = true
+            dp[j] = best_cost
+            prev[j] = best_i
+            chosen_spacing[j] = best_spacing
+            chosen_badness[j] = best_badness
+        }
+    }
+
+    if !reachable[word_count] {
+        // Fallback: place each word on its own line.
+        let fallback: Vec<JustifyLine> = Vec.with_capacity<JustifyLine>(word_count)
+        for w in 0..word_count {
+            fallback.push(JustifyLine {
+                start_word: w,
+                end_word: w + 1,
+                word_spacing: 0.0,
+                badness: if w + 1 == word_count { 0.0 } else { 10000.0 },
+            })
+        }
+        return fallback
+    }
+
+    let lines: Vec<JustifyLine> = Vec.new<JustifyLine>()
+    let cur: u64 = word_count
+    while cur > 0 {
+        let start: u64 = prev[cur]
+        lines.push(JustifyLine {
+            start_word: start,
+            end_word: cur,
+            word_spacing: chosen_spacing[cur],
+            badness: chosen_badness[cur],
+        })
+        cur = start
+    }
+    lines.reverse()
+    lines
+}

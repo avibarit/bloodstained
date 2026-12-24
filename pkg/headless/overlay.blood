@@ -1,0 +1,296 @@
+namespace bloodstained_headless
+
+/// LIFO stack tracking open dismissable overlay ids (modals, popovers, menus).
+pub struct DismissStack {
+    pub ids: Vec<u64>,
+}
+
+pub fn DismissStack.new() -> DismissStack {
+    DismissStack { ids: Vec.new<u64>() }
+}
+
+pub fn DismissStack.len(ds: DismissStack) -> u64 {
+    ds.ids.len()
+}
+
+pub fn DismissStack.is_empty(ds: DismissStack) -> bool {
+    ds.ids.is_empty()
+}
+
+pub fn DismissStack.contains(ds: DismissStack, id: u64) -> bool {
+    ds.ids.contains(id)
+}
+
+pub fn DismissStack.top(ds: DismissStack) -> Option<u64> {
+    if ds.ids.is_empty() {
+        .None
+    } else {
+        .Some(ds.ids[ds.ids.len() - 1])
+    }
+}
+
+/// Removes an id from the stack if present. Returns true if it was found.
+pub fn DismissStack.remove(mut ds: DismissStack, id: u64) -> bool {
+    let idx: Option<u64> = loop (i: u64 = 0) {
+        if i >= ds.ids.len() { break .None }
+        if ds.ids[i] == id { break .Some(i) }
+        continue(i + 1)
+    }
+    if idx is .Some(i) {
+        let _ = try { ds.ids.remove(i)? } catch { std.NotFound { .. } => return false }
+        true
+    } else {
+        false
+    }
+}
+
+/// Pushes an overlay id to the top of the stack (moving it up if already present).
+pub fn DismissStack.push(mut ds: DismissStack, id: u64) {
+    let _ = ds.remove(id)
+    ds.ids.push(id)
+}
+
+pub fn DismissStack.pop(mut ds: DismissStack) -> Option<u64> {
+    if ds.ids.is_empty() {
+        return .None
+    }
+    try { .Some(ds.ids.pop()?) } catch { std.NotFound { .. } => .None }
+}
+
+/// Handles Escape by dismissing the topmost overlay id, if any.
+pub fn DismissStack.handle_escape(mut ds: DismissStack) -> Option<u64> {
+    ds.pop()
+}
+
+pub fn DismissStack.clear(mut ds: DismissStack) {
+    ds.ids.clear()
+}
+
+/// Floating popup placement relative to an anchor rectangle.
+@derive(Copy, Eq)
+pub enum Placement {
+    TopStart,
+    Top,
+    TopEnd,
+    BottomStart,
+    Bottom,
+    BottomEnd,
+    LeftStart,
+    Left,
+    LeftEnd,
+    RightStart,
+    Right,
+    RightEnd,
+}
+
+/// Axis-aligned floating-point rectangle.
+@derive(Copy, Eq)
+pub struct RectF {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn RectF.new(x: f32, y: f32, w: f32, h: f32) -> RectF {
+    RectF { x, y, w, h }
+}
+
+pub fn RectF.right(r: RectF) -> f32 {
+    r.x + r.w
+}
+
+pub fn RectF.bottom(r: RectF) -> f32 {
+    r.y + r.h
+}
+
+pub fn RectF.contains(r: RectF, px: f32, py: f32) -> bool {
+    px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
+/// 2D floating-point point used by geometry helpers such as `MenuAim`.
+@derive(Copy, Eq)
+pub struct PointF {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub fn PointF.new(x: f32, y: f32) -> PointF {
+    PointF { x, y }
+}
+
+/// Result of floating popup positioning.
+@derive(Copy, Eq)
+pub struct FloatingResult {
+    pub x: f32,
+    pub y: f32,
+    pub placement: Placement,
+    pub flipped: bool,
+}
+
+priv fn flip_placement(p: Placement) -> Placement {
+    match p {
+        .TopStart => .BottomStart,
+        .Top => .Bottom,
+        .TopEnd => .BottomEnd,
+        .BottomStart => .TopStart,
+        .Bottom => .Top,
+        .BottomEnd => .TopEnd,
+        .LeftStart => .RightStart,
+        .Left => .Right,
+        .LeftEnd => .RightEnd,
+        .RightStart => .LeftStart,
+        .Right => .Left,
+        .RightEnd => .LeftEnd,
+    }
+}
+
+priv fn raw_floating_pos(anchor: RectF, pw: f32, ph: f32, p: Placement, offset: f32) -> (f32, f32) {
+    match p {
+        .TopStart => (anchor.x, anchor.y - offset - ph),
+        .Top => (anchor.x + (anchor.w - pw) * 0.5, anchor.y - offset - ph),
+        .TopEnd => (anchor.x + anchor.w - pw, anchor.y - offset - ph),
+        .BottomStart => (anchor.x, anchor.y + anchor.h + offset),
+        .Bottom => (anchor.x + (anchor.w - pw) * 0.5, anchor.y + anchor.h + offset),
+        .BottomEnd => (anchor.x + anchor.w - pw, anchor.y + anchor.h + offset),
+        .LeftStart => (anchor.x - offset - pw, anchor.y),
+        .Left => (anchor.x - offset - pw, anchor.y + (anchor.h - ph) * 0.5),
+        .LeftEnd => (anchor.x - offset - pw, anchor.y + anchor.h - ph),
+        .RightStart => (anchor.x + anchor.w + offset, anchor.y),
+        .Right => (anchor.x + anchor.w + offset, anchor.y + (anchor.h - ph) * 0.5),
+        .RightEnd => (anchor.x + anchor.w + offset, anchor.y + anchor.h - ph),
+    }
+}
+
+/// Computes floating popup coordinates relative to `anchor` within `viewport`.
+/// Automatically flips along the main axis when overflowing and shifts/clamps
+/// both axes to stay within the padded viewport bounds.
+pub fn compute_floating(
+    anchor: RectF,
+    popup_w: f32,
+    popup_h: f32,
+    viewport: RectF,
+    placement: Placement,
+    offset: f32,
+    pad: f32,
+) -> FloatingResult {
+    let vp_left = viewport.x + pad
+    let vp_top = viewport.y + pad
+    let vp_right = viewport.x + viewport.w - pad
+    let vp_bottom = viewport.y + viewport.h - pad
+
+    let raw = raw_floating_pos(anchor, popup_w, popup_h, placement, offset)
+    let x = raw.0
+    let y = raw.1
+
+    let should_flip = match placement {
+        .TopStart | .Top | .TopEnd => {
+            if y < vp_top {
+                let space_above = (anchor.y - offset) - vp_top
+                let space_below = vp_bottom - (anchor.y + anchor.h + offset)
+                space_below >= popup_h || space_below > space_above
+            } else {
+                false
+            }
+        },
+        .BottomStart | .Bottom | .BottomEnd => {
+            if y + popup_h > vp_bottom {
+                let space_above = (anchor.y - offset) - vp_top
+                let space_below = vp_bottom - (anchor.y + anchor.h + offset)
+                space_above >= popup_h || space_above > space_below
+            } else {
+                false
+            }
+        },
+        .LeftStart | .Left | .LeftEnd => {
+            if x < vp_left {
+                let space_left = (anchor.x - offset) - vp_left
+                let space_right = vp_right - (anchor.x + anchor.w + offset)
+                space_right >= popup_w || space_right > space_left
+            } else {
+                false
+            }
+        },
+        .RightStart | .Right | .RightEnd => {
+            if x + popup_w > vp_right {
+                let space_left = (anchor.x - offset) - vp_left
+                let space_right = vp_right - (anchor.x + anchor.w + offset)
+                space_left >= popup_w || space_left > space_right
+            } else {
+                false
+            }
+        },
+    }
+
+    let final_placement = if should_flip { flip_placement(placement) } else { placement }
+    let chosen = if should_flip {
+        raw_floating_pos(anchor, popup_w, popup_h, final_placement, offset)
+    } else {
+        raw
+    }
+
+    let max_x = std.f32.max(vp_left, vp_right - popup_w)
+    let max_y = std.f32.max(vp_top, vp_bottom - popup_h)
+    let clamped_x = std.f32.clamp(chosen.0, vp_left, max_x)
+    let clamped_y = std.f32.clamp(chosen.1, vp_top, max_y)
+
+    FloatingResult {
+        x: clamped_x,
+        y: clamped_y,
+        placement: final_placement,
+        flipped: should_flip,
+    }
+}
+
+priv fn tri_sign(p1: PointF, p2: PointF, p3: PointF) -> f32 {
+    (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
+}
+
+/// Safe-triangle geometry helper for smooth submenu hover (Amazon-style menu aim).
+@derive(Copy, Eq)
+pub struct MenuAim {
+    pub prev_cursor: Option<PointF>,
+}
+
+pub fn MenuAim.new() -> MenuAim {
+    MenuAim { prev_cursor: .None }
+}
+
+pub fn MenuAim.record(mut aim: MenuAim, cursor: PointF) {
+    aim.prev_cursor = .Some(cursor)
+}
+
+pub fn MenuAim.clear(mut aim: MenuAim) {
+    aim.prev_cursor = .None
+}
+
+/// Returns true when `cursor` lies inside the safe triangle formed by
+/// `prev_cursor`, `submenu_top_left`, and `submenu_bottom_left`.
+/// Returns false for degenerate (zero-area) triangles.
+pub fn MenuAim.in_safe_triangle(
+    cursor: PointF,
+    prev_cursor: PointF,
+    submenu_top_left: PointF,
+    submenu_bottom_left: PointF,
+) -> bool {
+    let area2 = tri_sign(prev_cursor, submenu_top_left, submenu_bottom_left)
+    if std.f32.abs(area2) < 0.0001 {
+        return false
+    }
+    let d1 = tri_sign(cursor, prev_cursor, submenu_top_left)
+    let d2 = tri_sign(cursor, submenu_top_left, submenu_bottom_left)
+    let d3 = tri_sign(cursor, submenu_bottom_left, prev_cursor)
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0
+    !(has_neg && has_pos)
+}
+
+/// Convenience wrapper for `MenuAim.in_safe_triangle`.
+pub fn in_safe_triangle(
+    cursor: PointF,
+    prev_cursor: PointF,
+    submenu_top_left: PointF,
+    submenu_bottom_left: PointF,
+) -> bool {
+    MenuAim.in_safe_triangle(cursor, prev_cursor, submenu_top_left, submenu_bottom_left)
+}

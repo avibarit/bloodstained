@@ -1,0 +1,360 @@
+/// Pure-Blood IDE-style dock pane groups, 3-zone dock workspaces, and hover preview cards.
+namespace bloodstained_shell
+
+/// Default compact header bar height for docked panel groups.
+pub const DOCK_HEADER_H: f32 = 30.0
+
+/// Specification for a single pane tab in `draw_dock_group`.
+pub struct DockPaneSpec<Msg> {
+    pub id: str
+    pub title: str
+    pub closable: bool
+}
+
+/// Headless tab-selection and collapse state for a docked IDE panel group.
+pub struct DockGroupState {
+    pub tabs: Vec<str>
+    pub active: u64
+    pub collapsed: bool
+}
+
+/// Creates a new `DockGroupState` with `tabs`, `active = 0`, and `collapsed = false`.
+pub fn DockGroupState.new(move tabs: Vec<str>) -> DockGroupState {
+    DockGroupState {
+        tabs,
+        active: 0u64,
+        collapsed: false,
+    }
+}
+
+/// Selects tab `idx`, clamping to the last available tab (or `0` when empty).
+pub fn DockGroupState.select(mut dg: DockGroupState, idx: u64) -> u64 {
+    if dg.tabs.is_empty() {
+        dg.active = 0u64
+    } else if idx >= dg.tabs.len() {
+        dg.active = dg.tabs.len() - 1u64
+    } else {
+        dg.active = idx
+    }
+    dg.active
+}
+
+/// Closes tab at `idx`, returning its title and preserving `active` on the same logical tab.
+pub fn DockGroupState.close(mut dg: DockGroupState, idx: u64) -> Option<str> {
+    if idx >= dg.tabs.len() {
+        return .None
+    }
+    let removed = try { dg.tabs.remove(idx)? } catch { std.NotFound { .. } => return .None }
+    if dg.tabs.is_empty() {
+        dg.active = 0u64
+    } else if idx < dg.active {
+        dg.active = dg.active - 1u64
+    } else if dg.active >= dg.tabs.len() {
+        dg.active = dg.tabs.len() - 1u64
+    }
+    .Some(removed)
+}
+
+/// Appends a new tab with `title` and returns its index.
+pub fn DockGroupState.add_tab(mut dg: DockGroupState, move title: str) -> u64 {
+    let idx = dg.tabs.len()
+    dg.tabs.push(move title)
+    idx
+}
+
+/// Toggles the collapsed state and returns the new value.
+pub fn DockGroupState.toggle_collapse(mut dg: DockGroupState) -> bool {
+    dg.collapsed = !dg.collapsed
+    dg.collapsed
+}
+
+/// Draws a docked IDE panel group with a compact tab header bar (active accent indicator,
+/// optional per-tab close button, and collapse toggle button) and a body slot framed with
+/// `pal.surface` and `pal.rule`.
+pub fn draw_dock_group<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    panes: [DockPaneSpec<Msg>],
+    active: u64,
+    collapsed: bool,
+    pal: bloodstained_themes.Palette,
+    on_select: |u64| -> Msg,
+    on_close: |u64| -> Msg,
+    on_toggle_collapse: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let frame_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
+        border_w: 1.0,
+        border: .Some(pal.rule),
+        color: .Some(pal.ink),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let header_st = v.style(ui.Style {
+        bg: .Some(pal.rail),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let tab_active_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 0.0),
+        bg: .Some(pal.surface),
+        hover_bg: .Some(pal.surface),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let tab_inactive_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 0.0),
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink_muted),
+        hover_color: .Some(pal.ink),
+        pressed_color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let ind_active_st = v.style(ui.Style {
+        bg: .Some(pal.accent),
+        radius: 1.0,
+        corners: ui.CornerShape.Rounded,
+        ..ui.Style.plain()
+    })
+    let ind_inactive_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        ..ui.Style.plain()
+    })
+    let close_st = v.style(ui.Style {
+        pad: ui.Insets.xy(3.0, 0.0),
+        radius: bloodstained_themes.R_XS,
+        corners: ui.CornerShape.Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink_muted),
+        hover_color: .Some(pal.ink),
+        pressed_color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let collapse_st = v.style(ui.Style {
+        pad: ui.Insets.zero(),
+        radius: bloodstained_themes.R_XS,
+        corners: ui.CornerShape.Rounded,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink_muted),
+        hover_color: .Some(pal.ink),
+        pressed_color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let body_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
+        color: .Some(pal.ink),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let h_sz: ui.Sizing = if collapsed { .Fixed { pt: DOCK_HEADER_H + 2.0 } } else { .Fill }
+    let collapse_glyph = if collapsed { "▸" } else { "▾" }
+
+    v.col(key, ui.Box { w: .Fill, h: h_sz, style: frame_st }) { mut v =>
+        let hdr_pad = ui.Insets { left: 4.0, top: 0.0, right: 6.0, bottom: 0.0, specified: true }
+        v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: DOCK_HEADER_H }, align: .Center, pad: hdr_pad, style: header_st }) { mut v =>
+            v.row("tabs", ui.Box { w: .Hug, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
+                let count = panes.len()
+                for i in 0u64..count {
+                    let pane = panes[i]
+                    let is_active = i == active
+                    let btn_st = if is_active { tab_active_st } else { tab_inactive_st }
+                    let ind_st = if is_active { ind_active_st } else { ind_inactive_st }
+                    let tab_bg_st = v.style(ui.Style {
+                        bg: .Some(if is_active { pal.surface } else { ui.Color.clear() }),
+                        ..ui.Style.plain()
+                    })
+                    v.col(pane.id, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .SpaceBetween, style: tab_bg_st }) { mut v =>
+                        v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
+                        v.row("inner", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 2.0, align: .Center }) { mut v =>
+                            v.button_box("btn", pane.title, .Hug, .Fixed { pt: 24.0 }, btn_st, on_select(i))
+                            if pane.closable {
+                                v.button_box("close", "×", .Hug, .Fixed { pt: 20.0 }, close_st, on_close(i))
+                            }
+                        }
+                        v.rect("ind", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: ind_st })
+                    }
+                }
+            }
+            v.spacer("flex", .Fill, .Fixed { pt: 1.0 })
+            v.button_box("collapse", collapse_glyph, .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, collapse_st, on_toggle_collapse.clone())
+        }
+        if !collapsed {
+            v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+            v.col("body", ui.Box { w: .Fill, h: .Fill, style: body_st }) { mut v =>
+                body(mut v)
+            }
+        }
+    }
+}
+
+/// Collapse flags for the outer zones of `draw_dock_workspace`.
+@derive(Copy, Eq)
+pub struct DockCollapse {
+    pub left: bool = false
+    pub right: bool = false
+    pub bottom: bool = false
+}
+
+/// Draws a 3-zone IDE dock workspace (left dock + center main dock + right dock) with an
+/// optional bottom dock inside the center zone, sized by `bloodstained_headless.SplitDrag`
+/// ratios and supporting independently collapsible zones.
+///
+/// Split mapping:
+/// - `left_split` divides `total_w` into `(left, center_and_right)`.
+/// - `right_split` divides the remaining width into `(center, right)`.
+/// - `bottom_split`, when `.Some`, divides `total_h` into `(center, bottom)`.
+pub fn draw_dock_workspace<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    total_w: f32,
+    total_h: f32,
+    left_split: bloodstained_headless.SplitDrag,
+    right_split: bloodstained_headless.SplitDrag,
+    bottom_split: Option<bloodstained_headless.SplitDrag>,
+    collapsed: DockCollapse,
+    pal: bloodstained_themes.Palette,
+    left_pane: |mut ui.View<Msg>| -> (),
+    center_pane: |mut ui.View<Msg>| -> (),
+    right_pane: |mut ui.View<Msg>| -> (),
+    bottom_pane: |mut ui.View<Msg>| -> (),
+) {
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let dock_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
+        color: .Some(pal.ink),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let canvas_st = v.style(ui.Style {
+        bg: .Some(pal.canvas),
+        color: .Some(pal.ink),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+
+    let w_clamped = std.f32.max(0.0, total_w)
+    let h_clamped = std.f32.max(0.0, total_h)
+
+    let left_w: f32 = if collapsed.left {
+        0.0
+    } else {
+        left_split.sizes(std.f32.max(0.0, w_clamped - 1.0)).a
+    }
+    let after_left_w: f32 = if collapsed.left {
+        w_clamped
+    } else {
+        std.f32.max(0.0, w_clamped - 1.0 - left_w)
+    }
+    let right_w: f32 = if collapsed.right {
+        0.0
+    } else {
+        right_split.sizes(std.f32.max(0.0, after_left_w - 1.0)).b
+    }
+
+    let has_bottom = bottom_split is .Some(_) && !collapsed.bottom
+    let bottom_h: f32 = match bottom_split {
+        .Some(bs) => {
+            if collapsed.bottom {
+                0.0
+            } else {
+                bs.sizes(std.f32.max(0.0, h_clamped - 1.0)).b
+            }
+        },
+        .None => 0.0,
+    }
+
+    v.row(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if collapsed.left {
+            v.rect("left", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill })
+        } else {
+            v.col("left", ui.Box { w: .Fixed { pt: left_w }, h: .Fill, style: dock_st }) { mut v =>
+                left_pane(mut v)
+            }
+            v.rect("left-divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+        }
+
+        v.col("center-zone", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("center", ui.Box { w: .Fill, h: .Fill, style: canvas_st }) { mut v =>
+                center_pane(mut v)
+            }
+            if has_bottom {
+                v.rect("bottom-divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+                v.col("bottom", ui.Box { w: .Fill, h: .Fixed { pt: bottom_h }, style: dock_st }) { mut v =>
+                    bottom_pane(mut v)
+                }
+            } else {
+                v.rect("bottom", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } })
+            }
+        }
+
+        if collapsed.right {
+            v.rect("right", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill })
+        } else {
+            v.rect("right-divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule_st })
+            v.col("right", ui.Box { w: .Fixed { pt: right_w }, h: .Fill, style: dock_st }) { mut v =>
+                right_pane(mut v)
+            }
+        }
+    }
+}
+
+/// Draws an elevated hover preview card using `bloodstained_themes.elevated_card_style`
+/// with a header title, optional muted subtitle, hairline divider, and body slot.
+pub fn draw_hover_card<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    width: f32,
+    pal: bloodstained_themes.Palette,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let card_st = v.style(bloodstained_themes.elevated_card_style(pal))
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let subtitle_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let rule_st = v.style(ui.Style {
+        bg: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let w_sz: ui.Sizing = if width > 0.0 { .Fixed { pt: width } } else { .Fixed { pt: 260.0 } }
+
+    v.col(key, ui.Box { w: w_sz, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        v.col("header", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("title", title, title_st)
+            if subtitle.len() > 0u64 {
+                v.text("subtitle", subtitle, subtitle_st)
+            }
+        }
+        v.rect("divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule_st })
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            body(mut v)
+        }
+    }
+}

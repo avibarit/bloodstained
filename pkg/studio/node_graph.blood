@@ -1,0 +1,381 @@
+namespace bloodstained_studio
+
+priv const NG_TAU: f32 = 6.283185307179586
+priv const NG_GRID_MINOR: f32 = 24.0
+priv const NG_GRID_MAJOR: f32 = 96.0
+priv const NG_PORT_R: f32 = 4.5
+priv const NG_ARROW_LEN: f32 = 9.0
+priv const NG_ARROW_HALF_W: f32 = 5.0
+
+/// A positioned node displayed by `draw_node_graph`.
+pub struct GraphNode {
+    pub id: u64,
+    pub title: str,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: ui.Color,
+    pub selected: bool,
+}
+
+/// Constructs a new `GraphNode`.
+pub fn GraphNode.new(
+    id: u64,
+    move title: str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: ui.Color,
+    selected: bool,
+) -> GraphNode {
+    GraphNode { id, title, x, y, w, h, color, selected }
+}
+
+/// A directed edge connecting `from_node`'s output port to `to_node`'s input port.
+@derive(Copy, Eq)
+pub struct GraphEdge {
+    pub from_node: u64,
+    pub to_node: u64,
+    pub color: ui.Color,
+}
+
+/// Constructs a new `GraphEdge`.
+pub fn GraphEdge.new(from_node: u64, to_node: u64, color: ui.Color) -> GraphEdge {
+    GraphEdge { from_node, to_node, color }
+}
+
+/// Finds the slice index of the node with `id`, or `.None` if absent.
+pub fn find_graph_node_index(nodes: [GraphNode], id: u64) -> Option<u64> {
+    for i in 0u64..nodes.len {
+        if nodes[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Returns the `(output_port, input_port)` anchor coordinates for a node.
+pub fn graph_node_ports(n: GraphNode) -> (ui.canvas.Pt, ui.canvas.Pt) {
+    let mid_y = n.y + n.h * 0.5
+    (ui.canvas.Pt.new(n.x + n.w, mid_y), ui.canvas.Pt.new(n.x, mid_y))
+}
+
+priv fn ng_fill_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    if w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let p0 = ui.canvas.Pt.new(x, y)
+    let p1 = ui.canvas.Pt.new(x + w, y)
+    let p2 = ui.canvas.Pt.new(x + w, y + h)
+    let p3 = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(p0, p1, p2, color, 0u32)
+    c.tri_solid(p0, p2, p3, color, 0u32)
+}
+
+priv fn ng_stroke_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    if w <= 0.0 || h <= 0.0 {
+        return
+    }
+    let p0 = ui.canvas.Pt.new(x, y)
+    let p1 = ui.canvas.Pt.new(x + w, y)
+    let p2 = ui.canvas.Pt.new(x + w, y + h)
+    let p3 = ui.canvas.Pt.new(x, y + h)
+    c.line(p0, p1, st)
+    c.line(p1, p2, st)
+    c.line(p2, p3, st)
+    c.line(p3, p0, st)
+}
+
+priv fn ng_fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, color: ui.Color) {
+    if r <= 0.0 {
+        return
+    }
+    let segs: u32 = 10u32
+    let center = ui.canvas.Pt.new(cx, cy)
+    for i in 0u32..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * NG_TAU
+        let a1 = ((i + 1u32).to_f32() / segs.to_f32()) * NG_TAU
+        let p0 = ui.canvas.Pt.new(cx + std.f32.cos(a0) * r, cy + std.f32.sin(a0) * r)
+        let p1 = ui.canvas.Pt.new(cx + std.f32.cos(a1) * r, cy + std.f32.sin(a1) * r)
+        c.tri_solid(center, p0, p1, color, 0u32)
+    }
+}
+
+priv fn ng_paint_background(mut c: ui.canvas.Ctx, cw: f32, ch: f32, pal: bloodstained_themes.Palette) {
+    ng_fill_rect(mut c, 0.0, 0.0, cw, ch, pal.canvas)
+
+    let minor_col = bloodstained_themes.with_alpha(pal.rule_subtle, if pal.is_dark { 0.42 } else { 0.50 })
+    let major_col = bloodstained_themes.with_alpha(pal.rule, if pal.is_dark { 0.55 } else { 0.65 })
+    let dot_col = bloodstained_themes.with_alpha(pal.ink_muted, if pal.is_dark { 0.24 } else { 0.26 })
+
+    let minor_st = ui.canvas.StrokeStyle { width: 0.75, ink: minor_col, caps: 0u32 }
+    let major_st = ui.canvas.StrokeStyle { width: 1.0, ink: major_col, caps: 0u32 }
+
+    let cols: u64 = (cw / NG_GRID_MINOR).to_u64()
+    for ci in 1u64..=cols {
+        let x = ci.to_f32() * NG_GRID_MINOR
+        let is_major = (ci % 4u64) == 0u64
+        c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, ch), if is_major { major_st } else { minor_st })
+    }
+
+    let rows: u64 = (ch / NG_GRID_MINOR).to_u64()
+    for ri in 1u64..=rows {
+        let y = ri.to_f32() * NG_GRID_MINOR
+        let is_major = (ri % 4u64) == 0u64
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(cw, y), if is_major { major_st } else { minor_st })
+    }
+
+    // Crisp subtle dots at every major grid intersection.
+    let dot_cols: u64 = (cw / NG_GRID_MAJOR).to_u64()
+    let dot_rows: u64 = (ch / NG_GRID_MAJOR).to_u64()
+    for ci in 1u64..=dot_cols {
+        let x = ci.to_f32() * NG_GRID_MAJOR
+        for ri in 1u64..=dot_rows {
+            let y = ri.to_f32() * NG_GRID_MAJOR
+            ng_fill_rect(mut c, x - 1.25, y - 1.25, 2.5, 2.5, dot_col)
+        }
+    }
+}
+
+priv fn ng_edge_controls(p0: ui.canvas.Pt, p1: ui.canvas.Pt) -> (ui.canvas.Pt, ui.canvas.Pt) {
+    let dx = p1.x - p0.x
+    if dx >= 12.0 {
+        let handle = std.f32.max(40.0, dx * 0.5)
+        (ui.canvas.Pt.new(p0.x + handle, p0.y), ui.canvas.Pt.new(p1.x - handle, p1.y))
+    } else {
+        // Loopback arc when target sits left of or aligned with source.
+        let handle = std.f32.max(64.0, std.f32.abs(dx) * 0.35 + 48.0)
+        let dy = p1.y - p0.y
+        let bow_y = if std.f32.abs(dy) < 28.0 { -48.0 } else { 0.0 }
+        (ui.canvas.Pt.new(p0.x + handle, p0.y + bow_y), ui.canvas.Pt.new(p1.x - handle, p1.y + bow_y))
+    }
+}
+
+priv fn ng_paint_arrowhead(mut c: ui.canvas.Ctx, tip: ui.canvas.Pt, prev: ui.canvas.Pt, color: ui.Color) {
+    let vx = tip.x - prev.x
+    let vy = tip.y - prev.y
+    let len = std.f32.sqrt(vx * vx + vy * vy)
+    let ux = if len > 0.001 { vx / len } else { 1.0 }
+    let uy = if len > 0.001 { vy / len } else { 0.0 }
+    let px = -uy
+    let py = ux
+
+    let apex = ui.canvas.Pt.new(tip.x - ux * NG_PORT_R, tip.y - uy * NG_PORT_R)
+    let base_x = apex.x - ux * NG_ARROW_LEN
+    let base_y = apex.y - uy * NG_ARROW_LEN
+    let left = ui.canvas.Pt.new(base_x + px * NG_ARROW_HALF_W, base_y + py * NG_ARROW_HALF_W)
+    let right = ui.canvas.Pt.new(base_x - px * NG_ARROW_HALF_W, base_y - py * NG_ARROW_HALF_W)
+    c.tri_solid(apex, left, right, color, 0u32)
+}
+
+priv fn ng_paint_edge(
+    mut c: ui.canvas.Ctx,
+    from_n: GraphNode,
+    to_n: GraphNode,
+    color: ui.Color,
+    highlighted: bool,
+) {
+    let (p0, _) = graph_node_ports(from_n)
+    let (_, p1) = graph_node_ports(to_n)
+    if !std.f32.is_finite(p0.x) || !std.f32.is_finite(p0.y) || !std.f32.is_finite(p1.x) || !std.f32.is_finite(p1.y) {
+        return
+    }
+    let (c1, c2) = ng_edge_controls(p0, p1)
+    if highlighted {
+        let halo_st = ui.canvas.StrokeStyle {
+            width: 5.5,
+            ink: bloodstained_themes.with_alpha(color, 0.22),
+            caps: ui.CAP_ROUND,
+        }
+        c.cubic_bezier(p0, c1, c2, p1, halo_st)
+    }
+    let st = ui.canvas.StrokeStyle {
+        width: if highlighted { 2.5 } else { 1.85 },
+        ink: color,
+        caps: ui.CAP_ROUND,
+    }
+    c.cubic_bezier(p0, c1, c2, p1, st)
+    ng_paint_arrowhead(mut c, p1, c2, color)
+}
+
+priv fn ng_paint_node(mut c: ui.canvas.Ctx, n: GraphNode, pal: bloodstained_themes.Palette) {
+    if !std.f32.is_finite(n.x) || !std.f32.is_finite(n.y) || !std.f32.is_finite(n.w) || !std.f32.is_finite(n.h) {
+        return
+    }
+    if n.w <= 4.0 || n.h <= 4.0 {
+        return
+    }
+
+    // 1. Selection halo (outer glow bands).
+    if n.selected {
+        let halo_outer = bloodstained_themes.with_alpha(n.color, if pal.is_dark { 0.18 } else { 0.14 })
+        let halo_inner = bloodstained_themes.with_alpha(n.color, if pal.is_dark { 0.34 } else { 0.24 })
+        ng_fill_rect(mut c, n.x - 6.0, n.y - 6.0, n.w + 12.0, n.h + 12.0, halo_outer)
+        ng_fill_rect(mut c, n.x - 3.0, n.y - 3.0, n.w + 6.0, n.h + 6.0, halo_inner)
+    }
+
+    // 2. Subtle drop shadow.
+    let shadow_col = bloodstained_themes.with_alpha(
+        bloodstained_themes.rgb(0x000000u32),
+        if pal.is_dark { 0.28 } else { 0.09 },
+    )
+    ng_fill_rect(mut c, n.x + 1.0, n.y + 3.0, n.w, n.h, shadow_col)
+
+    // 3. Node surface body.
+    let body_col = if pal.is_dark { pal.elevated } else { pal.surface }
+    ng_fill_rect(mut c, n.x, n.y, n.w, n.h, body_col)
+
+    // 4. Title header tint band + left accent bar + hairline separator.
+    let hdr_h = std.f32.min(26.0, std.f32.max(18.0, n.h * 0.42))
+    let hdr_tint = bloodstained_themes.with_alpha(n.color, if pal.is_dark { 0.24 } else { 0.16 })
+    ng_fill_rect(mut c, n.x, n.y, n.w, hdr_h, hdr_tint)
+    ng_fill_rect(mut c, n.x, n.y, 3.5, hdr_h, n.color)
+    let sep_st = ui.canvas.StrokeStyle {
+        width: 0.75,
+        ink: bloodstained_themes.with_alpha(n.color, 0.32),
+        caps: 0u32,
+    }
+    c.line(ui.canvas.Pt.new(n.x, n.y + hdr_h), ui.canvas.Pt.new(n.x + n.w, n.y + hdr_h), sep_st)
+
+    // 5. Outer border stroke.
+    let border_st = ui.canvas.StrokeStyle {
+        width: if n.selected { 2.0 } else { 1.0 },
+        ink: if n.selected { n.color } else { pal.rule },
+        caps: 0u32,
+    }
+    ng_stroke_rect(mut c, n.x, n.y, n.w, n.h, border_st)
+
+    // 6. Input (left) and output (right) port connectors.
+    let (out_p, in_p) = graph_node_ports(n)
+    ng_fill_circle(mut c, in_p.x, in_p.y, NG_PORT_R + 1.0, body_col)
+    ng_fill_circle(mut c, in_p.x, in_p.y, NG_PORT_R - 1.0, n.color)
+    ng_fill_circle(mut c, out_p.x, out_p.y, NG_PORT_R + 1.0, body_col)
+    ng_fill_circle(mut c, out_p.x, out_p.y, NG_PORT_R - 1.0, n.color)
+}
+
+/// Renders an interactive-style node graph canvas with a subtle dotted/lined background,
+/// smooth cubic Bézier edges with directional arrowheads between node output/input ports,
+/// accented node cards, selection halos, and crisp overlaid title text.
+pub fn draw_node_graph<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    size: ui.Size,
+    nodes: [GraphNode],
+    edges: [GraphEdge],
+    pal: bloodstained_themes.Palette,
+) {
+    let cw: f32 = if std.f32.is_finite(size.w) && size.w > 80.0 { size.w } else { 480.0 }
+    let ch: f32 = if std.f32.is_finite(size.h) && size.h > 60.0 { size.h } else { 280.0 }
+
+    let selected_count: u64 = 0u64
+    for i in 0u64..nodes.len {
+        if nodes[i].selected {
+            selected_count += 1u64
+        }
+    }
+
+    let frame_st = v.style(bloodstained_themes.card_style(pal))
+    let hdr_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let vp_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_SM,
+        border_w: 1.0,
+        border: .Some(pal.rule),
+        bg: .Some(pal.canvas),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+
+    v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0, style: frame_st }, |mut v| {
+        v.row("hdr", ui.Box { w: .Fixed { pt: cw }, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.text("heading", "Node Graph", hdr_st)
+                if selected_count > 0u64 {
+                    bloodstained_kit.draw_pill(
+                        mut v,
+                        "sel_badge",
+                        "${selected_count} selected",
+                        pal.accent_tint,
+                        pal.accent,
+                        bloodstained_themes.with_alpha(pal.accent, 0.35),
+                    )
+                }
+            })
+            v.text("stats", "${nodes.len} nodes · ${edges.len} edges", meta_st)
+        })
+
+        v.stack("viewport", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, style: vp_st }, |mut v| {
+            v.canvas_static("canvas", ui.Size { w: cw, h: ch }, |mut c| {
+                ng_paint_background(mut c, cw, ch, pal)
+
+                // Draw edges beneath nodes so ports and headers stay crisp on top.
+                for ei in 0u64..edges.len {
+                    let e = edges[ei]
+                    let from_opt = find_graph_node_index(nodes, e.from_node)
+                    let to_opt = find_graph_node_index(nodes, e.to_node)
+                    if from_opt is .Some(fi) {
+                        if to_opt is .Some(ti) {
+                            let fn_node = nodes[fi]
+                            let tn_node = nodes[ti]
+                            let hl = fn_node.selected || tn_node.selected
+                            ng_paint_edge(mut c, fn_node, tn_node, e.color, hl)
+                        }
+                    }
+                }
+
+                // Draw unselected nodes first, then selected nodes on top.
+                for ni in 0u64..nodes.len {
+                    if !nodes[ni].selected {
+                        ng_paint_node(mut c, nodes[ni], pal)
+                    }
+                }
+                for ni in 0u64..nodes.len {
+                    if nodes[ni].selected {
+                        ng_paint_node(mut c, nodes[ni], pal)
+                    }
+                }
+            })
+
+            if nodes.len == 0u64 {
+                v.row("empty", ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, align: .Center, justify: .Center }, |mut v| {
+                    v.text("empty_lbl", "Empty graph", meta_st)
+                })
+            } else {
+                // Overlay crisp vector node titles inside each visible node header band.
+                for ni in 0u64..nodes.len {
+                    let n = nodes[ni]
+                    if !std.f32.is_finite(n.x) || !std.f32.is_finite(n.y) || !std.f32.is_finite(n.w) || !std.f32.is_finite(n.h) {
+                        continue
+                    }
+                    let lx = std.f32.max(0.0, n.x + 10.0)
+                    let ty = std.f32.max(0.0, n.y + 4.0)
+                    let max_right = std.f32.min(cw, n.x + n.w - 8.0)
+                    let tw = max_right - lx
+                    if tw < 12.0 || ty >= ch || n.title.is_empty() {
+                        continue
+                    }
+                    let lbl_pad = ui.Insets { left: lx, top: ty, right: 0.0, bottom: 0.0, specified: true }
+                    let lbl = n.title.clone()
+                    v.row_ix(ni, ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: ch }, pad: lbl_pad, align: .Start }, |mut v| {
+                        v.text_box("title", lbl, .Fixed { pt: tw }, .Fixed { pt: 18.0 }, title_st)
+                    })
+                }
+            }
+        })
+    })
+}

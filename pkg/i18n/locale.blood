@@ -1,0 +1,181 @@
+namespace bloodstained_i18n
+
+/// Parsed BCP-47 locale identifier with normalized casing:
+/// lowercase `language`, Titlecase `script`, and uppercase `region`.
+@derive(Eq, Show)
+pub struct Locale {
+    pub language: str,
+    pub script: str,
+    pub r#region: str,
+}
+
+fn titlecase_ascii(s: str) -> str {
+    let mut_out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if i == 0u64 {
+            mut_out.push_byte(std.text.ascii_upper(b))
+        } else {
+            mut_out.push_byte(std.text.ascii_lower(b))
+        }
+        i += 1u64
+    }
+    try { mut_out.to_str()? } catch { std.Malformed => s.clone() }
+}
+
+fn is_all_ascii_alpha(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn is_all_ascii_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+fn is_script_subtag(s: str) -> bool {
+    s.len() == 4u64 && is_all_ascii_alpha(s)
+}
+
+fn is_region_subtag(s: str) -> bool {
+    (s.len() == 2u64 && is_all_ascii_alpha(s)) || (s.len() == 3u64 && is_all_ascii_digits(s))
+}
+
+fn split_locale_subtags(tag: str) -> Vec<str> {
+    let trimmed = tag.trim()
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '-' || b == '_' {
+            if !cur.is_empty() {
+                let seg = try { cur.to_str()? } catch { std.Malformed => "" }
+                if !seg.is_empty() {
+                    parts.push(move seg)
+                }
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(b)
+        }
+        i += 1u64
+    }
+    if !cur.is_empty() {
+        let seg = try { cur.to_str()? } catch { std.Malformed => "" }
+        if !seg.is_empty() {
+            parts.push(move seg)
+        }
+    }
+    parts
+}
+
+/// Constructs a [[Locale]] with normalized BCP-47 casing.
+pub fn Locale.new(language: str, script: str, r#region: str) -> Locale {
+    Locale {
+        language: std.text.ascii_lower_str(language.trim()),
+        script: titlecase_ascii(script.trim()),
+        r#region: std.text.ascii_upper_str(r#region.trim()),
+    }
+}
+
+/// Parses a BCP-47 tag (such as `"en"`, `"en-US"`, `"en_GB"`, `"zh-Hans-CN"`,
+/// `"fr-FR"`, `"ru-RU"`, `"ar-EG"`, or `"es-419"`) into a normalized [[Locale]].
+pub fn parse_locale(tag: str) -> Locale {
+    let parts = split_locale_subtags(tag)
+    if parts.is_empty() {
+        return Locale { language: "", script: "", r#region: "" }
+    }
+
+    let language = std.text.ascii_lower_str(parts[0])
+    let script = ""
+    let r#region = ""
+
+    let i: u64 = 1u64
+    while i < parts.len() {
+        let seg = parts[i].clone()
+        // Stop at BCP-47 singleton extension/private-use subtags (e.g. -u-, -x-).
+        if seg.len() == 1u64 {
+            break
+        }
+        if script.is_empty() && r#region.is_empty() && is_script_subtag(seg) {
+            script = titlecase_ascii(seg)
+        } else if r#region.is_empty() && is_region_subtag(seg) {
+            r#region = std.text.ascii_upper_str(seg)
+        }
+        i += 1u64
+    }
+
+    Locale { language, script, r#region }
+}
+
+/// Formats `l` back into a canonical hyphen-separated BCP-47 tag.
+pub fn Locale.to_tag(l: Locale) -> str {
+    let out = ""
+    if !l.language.is_empty() {
+        out.push(l.language)
+    }
+    if !l.script.is_empty() {
+        if !out.is_empty() {
+            out.push("-")
+        }
+        out.push(l.script)
+    }
+    if !l.r#region.is_empty() {
+        if !out.is_empty() {
+            out.push("-")
+        }
+        out.push(l.r#region)
+    }
+    out
+}
+
+/// Returns the ordered lookup fallback chain for `l`.
+/// For example, `zh-Hans-CN` yields `["zh-Hans-CN", "zh-Hans", "zh"]`.
+pub fn Locale.fallback_chain(l: Locale) -> Vec<str> {
+    let chain: Vec<str> = []
+    if l.language.is_empty() {
+        return chain
+    }
+
+    let has_script = !l.script.is_empty()
+    let has_region = !l.r#region.is_empty()
+
+    if has_script && has_region {
+        chain.push(l.to_tag())
+        let ls = l.language.clone()
+        ls.push("-")
+        ls.push(l.script)
+        chain.push(move ls)
+        chain.push(l.language.clone())
+    } else if has_script {
+        chain.push(l.to_tag())
+        chain.push(l.language.clone())
+    } else if has_region {
+        chain.push(l.to_tag())
+        chain.push(l.language.clone())
+    } else {
+        chain.push(l.language.clone())
+    }
+    chain
+}

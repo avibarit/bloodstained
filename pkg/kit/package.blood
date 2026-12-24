@@ -1,0 +1,13 @@
+Package {
+    name: "bloodstained_kit"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "svg", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "bloodstained_core", source: .Path { path: "../core" } }
+        Dep { name: "bloodstained_themes", source: .Path { path: "../themes" } }
+        Dep { name: "bloodstained_headless", source: .Path { path: "../headless" } }
+    ]
+}

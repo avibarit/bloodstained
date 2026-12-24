@@ -1,0 +1,18 @@
+Package {
+    name: "bloodstained_showcase"
+    version: "0.1.0"
+    entry: "bloodstained_showcase.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "bloodstained_core", source: .Path { path: "../core" } }
+        Dep { name: "bloodstained_themes", source: .Path { path: "../themes" } }
+        Dep { name: "bloodstained_headless", source: .Path { path: "../headless" } }
+        Dep { name: "bloodstained_shell", source: .Path { path: "../shell" } }
+        Dep { name: "bloodstained_kit", source: .Path { path: "../kit" }, caps: [.Fs] }
+        Dep { name: "bloodstained_edit", source: .Path { path: "../edit" } }
+        Dep { name: "bloodstained_studio", source: .Path { path: "../studio" }, caps: [.Fs] }
+        Dep { name: "bloodstained_devtools", source: .Path { path: "../devtools" } }
+        Dep { name: "bloodstained_i18n", source: .Path { path: "../i18n" } }
+    ]
+}

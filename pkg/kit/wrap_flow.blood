@@ -1,0 +1,162 @@
+namespace bloodstained_kit
+
+/// One compact chip rendered by `draw_wrap_chips` or `draw_chip_grid`.
+pub struct WrapChip<Msg> {
+    pub key: str,
+    pub label: str,
+    pub bg: ui.Color,
+    pub fg: ui.Color,
+    pub border: Option<ui.Color>,
+    pub bold: bool,
+    pub on_click: Option<Msg>,
+}
+
+priv fn chip_font(bold: bool) -> ui.Font {
+    bloodstained_themes.font_for(if bold { .XsBold } else { .XsMed })
+}
+
+priv fn draw_wrap_chip<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    idx: u64,
+    move chip: WrapChip<Msg>,
+    fill_w: bool,
+) {
+    let fnt = chip_font(chip.bold)
+    let has_border = chip.border is .Some(_)
+    let clickable = chip.on_click is .Some(_)
+    let hover_bg = if clickable {
+        ui.Color.over_srgb(chip.bg, chip.fg, 0.09)
+    } else {
+        chip.bg
+    }
+    let pressed_bg = if clickable {
+        ui.Color.over_srgb(chip.bg, chip.fg, 0.16)
+    } else {
+        chip.bg
+    }
+    let chip_st = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 3.5),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: if has_border { 1.0 } else { 0.0 },
+        bg: .Some(chip.bg),
+        hover_bg: .Some(hover_bg),
+        pressed_bg: .Some(pressed_bg),
+        border: chip.border,
+        color: .Some(chip.fg),
+        font: fnt,
+        ..ui.Style.plain()
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(chip.fg),
+        font: fnt,
+        ..ui.Style.plain()
+    })
+    let w_sizing: ui.Sizing = if fill_w { .Fill } else { .Hug }
+    let b = ui.Box {
+        w: w_sizing,
+        h: .Hug,
+        align: .Center,
+        justify: .Center,
+        style: chip_st,
+    }
+    let click_msg = chip.on_click
+    let g = if !chip.key.is_empty() {
+        v.open_row(chip.key, b)
+    } else {
+        v.open_row_ix(idx, b)
+    }
+    match click_msg {
+        .Some(m) => v.on_click(move m),
+        .None => {},
+    }
+    v.text("label", chip.label, txt_st)
+    v.end(move g)
+}
+
+/// Packs chips into horizontal rows up to `max_w` by measuring each chip's label width
+/// with `v.measure_text` + `14.0pt` horizontal padding, emitting a `v.col` of `v.row_ix`
+/// rows so overflowing chips wrap naturally onto the next line.
+pub fn draw_wrap_chips<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    chips: [WrapChip<Msg>],
+    max_w: f32,
+    gap_x: f32,
+    gap_y: f32,
+) {
+    if chips.is_empty() {
+        return
+    }
+    let gx: f32 = if gap_x >= 0.0 { gap_x } else { 6.0 }
+    let gy: f32 = if gap_y >= 0.0 { gap_y } else { 6.0 }
+    let limit_w: f32 = if max_w > 0.0 { max_w } else { v.vp().w }
+
+    let row_starts = Vec.new<u64>()
+    let row_ends = Vec.new<u64>()
+    let cur_start: u64 = 0u64
+    let cur_w: f32 = 0.0
+    for i in 0u64..chips.len() {
+        let fnt = chip_font(chips[i].bold)
+        let cw: f32 = v.measure_text(chips[i].label, fnt) + 14.0
+        let next_w: f32 = if i == cur_start { cw } else { cur_w + gx + cw }
+        if i > cur_start && next_w > limit_w {
+            row_starts.push(cur_start)
+            row_ends.push(i)
+            cur_start = i
+            cur_w = cw
+        } else {
+            cur_w = next_w
+        }
+    }
+    row_starts.push(cur_start)
+    row_ends.push(chips.len())
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: gy, align: .Start }, |mut v| {
+        for r in 0u64..row_starts.len() {
+            let start = row_starts[r]
+            let end = row_ends[r]
+            v.row_ix(r, ui.Box { w: .Hug, h: .Hug, gap: gx, align: .Center }, |mut v| {
+                for i in start..end {
+                    let chip = chips[i].clone()
+                    draw_wrap_chip(mut v, i, move chip, false)
+                }
+            })
+        }
+    })
+}
+
+/// Renders a uniform `cols`-column grid of compact chips (e.g. sidebar exercise grids like `#1..#19`).
+pub fn draw_chip_grid<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    chips: [WrapChip<Msg>],
+    cols: u64,
+    gap: f32,
+) {
+    if chips.is_empty() {
+        return
+    }
+    let c: u64 = if cols > 0u64 { cols } else { 1u64 }
+    let g: f32 = if gap >= 0.0 { gap } else { 4.0 }
+    let row_count: u64 = (chips.len() + c - 1u64) / c
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: g, align: .Start }, |mut v| {
+        for r in 0u64..row_count {
+            let start = r * c
+            let end = if start + c < chips.len() { start + c } else { chips.len() }
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: g, align: .Center }, |mut v| {
+                for col_i in 0u64..c {
+                    let idx = start + col_i
+                    if idx < end {
+                        let chip = chips[idx].clone()
+                        draw_wrap_chip(mut v, idx, move chip, true)
+                    } else {
+                        v.row_ix(idx, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }, |_v| {})
+                    }
+                }
+            })
+        }
+    })
+}

@@ -1,0 +1,149 @@
+namespace bloodstained_kit
+
+priv const TAU_F32: f32 = 6.283185307179586
+
+/// Built-in procedural UI and chess sound cues.
+@derive(Copy, Eq, Hash, Show)
+pub enum SoundCue {
+    Move
+    Capture
+    Check
+    Correct
+    Wrong
+    Click
+    Complete
+}
+
+/// Nominal cue duration in milliseconds.
+@budget(max_heap_allocs: 0)
+pub fn cue_duration_ms(cue: SoundCue) -> u32 {
+    match cue {
+        .Move => 95u32,
+        .Capture => 130u32,
+        .Check => 220u32,
+        .Correct => 260u32,
+        .Wrong => 240u32,
+        .Click => 35u32,
+        .Complete => 420u32,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn smooth_attack(t: f32, attack_s: f32) -> f32 {
+    if attack_s <= 0.0 || t >= attack_s {
+        1.0
+    } else if t <= 0.0 {
+        0.0
+    } else {
+        t / attack_s
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cue_sample(cue: SoundCue, t: f32) -> f32 {
+    match cue {
+        .Move => {
+            // Soft wooden piece tap: pitch-dropping low thud + brief upper wood click.
+            let atk = smooth_attack(t, 0.003)
+            let body_f: f32 = 165.0 + 115.0 * std.f32.exp(-t * 48.0)
+            let body = std.f32.sin(TAU_F32 * body_f * t) * std.f32.exp(-t * 36.0)
+            let knock = std.f32.sin(TAU_F32 * 920.0 * t) * std.f32.exp(-t * 140.0) * 0.28
+            atk * (body * 0.62 + knock)
+        },
+        .Capture => {
+            // Crisper double-body wood clack with brighter transient.
+            let atk = smooth_attack(t, 0.002)
+            let low = std.f32.sin(TAU_F32 * (145.0 + 190.0 * std.f32.exp(-t * 60.0)) * t) * std.f32.exp(-t * 28.0)
+            let mid = std.f32.sin(TAU_F32 * 640.0 * t) * std.f32.exp(-t * 85.0) * 0.42
+            let snap = std.f32.sin(TAU_F32 * 1680.0 * t) * std.f32.exp(-t * 190.0) * 0.24
+            atk * (low * 0.58 + mid + snap)
+        },
+        .Check => {
+            // Alert crystalline bell ping (two inharmonic partials).
+            let atk = smooth_attack(t, 0.004)
+            let p1 = std.f32.sin(TAU_F32 * 784.0 * t) * std.f32.exp(-t * 12.0) * 0.50
+            let p2 = std.f32.sin(TAU_F32 * 1175.0 * t) * std.f32.exp(-t * 18.0) * 0.30
+            let p3 = std.f32.sin(TAU_F32 * 2349.0 * t) * std.f32.exp(-t * 32.0) * 0.14
+            atk * (p1 + p2 + p3)
+        },
+        .Correct => {
+            // Pleasant ascending two-note chime (C5 -> G5).
+            let note1 = smooth_attack(t, 0.005) * std.f32.sin(TAU_F32 * 523.25 * t) * std.f32.exp(-t * 13.0) * 0.42
+            let t2 = t - 0.085
+            let note2 = if t2 > 0.0 {
+                smooth_attack(t2, 0.005) * std.f32.sin(TAU_F32 * 783.99 * t2) * std.f32.exp(-t2 * 10.5) * 0.48
+            } else {
+                0.0
+            }
+            note1 + note2
+        },
+        .Wrong => {
+            // Soft muted low descending buzz/thud.
+            let atk = smooth_attack(t, 0.006)
+            let env = std.f32.exp(-t * 11.5)
+            let f1 = 210.0 - 52.0 * (t / 0.24)
+            let f2 = 224.0 - 56.0 * (t / 0.24)
+            let w1 = std.f32.sin(TAU_F32 * f1 * t)
+            let w2 = std.f32.sin(TAU_F32 * f2 * t)
+            atk * env * (w1 * 0.38 + w2 * 0.26)
+        },
+        .Click => {
+            // Subtle crisp micro-click for buttons/toggles.
+            let atk = smooth_attack(t, 0.001)
+            let s1 = std.f32.sin(TAU_F32 * 1240.0 * t) * std.f32.exp(-t * 210.0) * 0.42
+            let s2 = std.f32.sin(TAU_F32 * 2480.0 * t) * std.f32.exp(-t * 320.0) * 0.18
+            atk * (s1 + s2)
+        },
+        .Complete => {
+            // Warm three-note major arpeggio chime (C5 -> E5 -> G5).
+            let n1 = smooth_attack(t, 0.006) * std.f32.sin(TAU_F32 * 523.25 * t) * std.f32.exp(-t * 9.0) * 0.34
+            let t2 = t - 0.095
+            let n2 = if t2 > 0.0 {
+                smooth_attack(t2, 0.006) * std.f32.sin(TAU_F32 * 659.25 * t2) * std.f32.exp(-t2 * 8.5) * 0.34
+            } else {
+                0.0
+            }
+            let t3 = t - 0.19
+            let n3 = if t3 > 0.0 {
+                smooth_attack(t3, 0.006) * std.f32.sin(TAU_F32 * 783.99 * t3) * std.f32.exp(-t3 * 7.5) * 0.42
+            } else {
+                0.0
+            }
+            n1 + n2 + n3
+        },
+    }
+}
+
+/// Synthesizes mono `f32` PCM samples in `[-1.0, 1.0]` for `cue` at `sample_rate` Hz.
+/// Returns an empty vector if `sample_rate == 0`.
+pub fn synthesize_cue(cue: SoundCue, sample_rate: u32) -> Vec<f32> {
+    if sample_rate == 0u32 {
+        return Vec.new<f32>()
+    }
+    let dur_ms: u64 = cue_duration_ms(cue).to_u64()
+    let sr: u64 = sample_rate.to_u64()
+    let n: u64 = (dur_ms * sr) / 1000u64
+    let count: u64 = if n == 0u64 { 1u64 } else { n }
+    let out = Vec.with_capacity<f32>(count)
+    let inv_sr: f32 = 1.0 / sample_rate.to_f32()
+    // Short fade-out tail (last 4 ms) to prevent end-of-buffer clicks.
+    let fade_cap: u64 = (sr * 4u64) / 1000u64
+    let fade_quarter: u64 = count / 4u64
+    let fade_samples: u64 = if count > 8u64 {
+        if fade_quarter < fade_cap { fade_quarter } else { fade_cap }
+    } else {
+        0u64
+    }
+    let fade_start: u64 = count - fade_samples
+    for i in 0u64..count {
+        let t: f32 = i.to_f32() * inv_sr
+        let raw: f32 = cue_sample(cue, t)
+        let tail: f32 = if fade_samples > 0u64 && i >= fade_start {
+            (count - 1u64 - i).to_f32() / fade_samples.to_f32()
+        } else {
+            1.0
+        }
+        out.push(std.f32.clamp(raw * tail, -1.0, 1.0))
+    }
+    out
+}

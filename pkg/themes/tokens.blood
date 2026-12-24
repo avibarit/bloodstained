@@ -1,0 +1,425 @@
+namespace bloodstained_themes
+
+// ---------------------------------------------------------------------------
+// Corner Radii (Continuous Superellipse Scale, matching theme.rs)
+// ---------------------------------------------------------------------------
+
+pub const R_XS: f32 = 5.0
+pub const R_SM: f32 = 7.0
+pub const R_MD: f32 = 11.0
+pub const R_LG: f32 = 15.0
+pub const R_PILL: f32 = 999.0
+
+// ---------------------------------------------------------------------------
+// Ribbon Geometry (matching theme.rs)
+// ---------------------------------------------------------------------------
+
+pub const RIBBON_TAB_H: f32 = 36.0
+pub const RIBBON_BAND_H: f32 = 56.0
+pub const RIBBON_GROUP_GAP: f32 = 4.0
+pub const RIBBON_GROUP_PAD_X: f32 = 12.0
+
+// ---------------------------------------------------------------------------
+// Typography Scale
+// ---------------------------------------------------------------------------
+
+/// App-registered editorial serif face slots (`ui.FACE_USER` and `ui.FACE_USER + 1`).
+pub const FACE_SERIF_REGULAR: u8 = ui.FACE_USER
+pub const FACE_SERIF_BOLD: u8 = ui.FACE_USER + 1u8
+
+/// Registers editorial serif faces (`"Charter"`, falling back to `"Georgia"`) on
+/// `FACE_SERIF_REGULAR` (weight `0` = regular) and `FACE_SERIF_BOLD` (weight `3` = bold).
+/// `ui.Window.font` encodes weights as `0` regular, `1` medium, `2` semibold, `3` bold
+/// (values above `3` are clamped to `3` on both macOS and Linux hosts).
+pub fn register_editorial_fonts(mut win: ui.Window) needs { ui.WindowHost } {
+    if !win.font(FACE_SERIF_REGULAR, "Charter", 0u8) {
+        let _ = win.font(FACE_SERIF_REGULAR, "Georgia", 0u8)
+    }
+    if !win.font(FACE_SERIF_BOLD, "Charter", 3u8) {
+        let _ = win.font(FACE_SERIF_BOLD, "Georgia", 3u8)
+    }
+}
+
+/// Semantic typography role mapped onto `ui.Font` (size in points + `ui.FACE_*`).
+@derive(Copy, Eq, Hash, Show)
+pub enum TypeRole {
+    Body
+    BodyBold
+    Sm
+    SmMed
+    SmBold
+    Xs
+    XsMed
+    XsBold
+    Xxs
+    Title
+    Heading
+    Subheading
+    MonoXs
+    MonoSm
+    MonoLg
+    MonoBase
+    Keycap
+    TitleSm
+    BaseBold
+    SerifBody
+    SerifHeading
+    SerifSub
+    SerifH1
+    SerifH2
+    SerifH3
+    SerifQuote
+    SerifTitle
+    RibbonTab
+    RibbonTabActive
+    RibbonLabel
+}
+
+/// Returns the `ui.Font` configured for `role` (exact point scale from `theme.rs`).
+@budget(max_heap_allocs: 0)
+pub fn font_for(role: TypeRole) -> ui.Font {
+    match role {
+        .Body => ui.Font.sized(14.5, ui.FACE_REGULAR),
+        .BodyBold => ui.Font.sized(14.5, ui.FACE_SEMIBOLD),
+        .Sm => ui.Font.sized(13.0, ui.FACE_REGULAR),
+        .SmMed => ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        .SmBold => ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+        .Xs => ui.Font.sized(12.0, ui.FACE_REGULAR),
+        .XsMed => ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        .XsBold => ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        .Xxs => ui.Font.sized(10.5, ui.FACE_MEDIUM),
+        .Title => ui.Font.sized(26.0, ui.FACE_BOLD),
+        .Heading => ui.Font.sized(19.0, ui.FACE_BOLD),
+        .Subheading => ui.Font.sized(15.5, ui.FACE_SEMIBOLD),
+        .MonoXs => ui.Font.sized(11.5, ui.FACE_TABULAR_MONO),
+        .MonoSm => ui.Font.sized(13.0, ui.FACE_TABULAR_MONO),
+        .MonoLg => ui.Font.sized(17.0, ui.FACE_TABULAR_MONO),
+        .MonoBase => ui.Font.sized(14.5, ui.FACE_MONO),
+        .Keycap => ui.Font.sized(10.0, ui.FACE_TABULAR_MONO),
+        .TitleSm => ui.Font.sized(15.5, ui.FACE_SEMIBOLD),
+        .BaseBold => ui.Font.sized(14.5, ui.FACE_SEMIBOLD),
+        .SerifBody => ui.Font.sized(15.0, FACE_SERIF_REGULAR),
+        .SerifHeading => ui.Font.sized(19.0, FACE_SERIF_BOLD),
+        .SerifH1 => ui.Font.sized(26.0, FACE_SERIF_BOLD),
+        .SerifH2 => ui.Font.sized(19.0, FACE_SERIF_BOLD),
+        .SerifH3 => ui.Font.sized(15.5, FACE_SERIF_BOLD),
+        .SerifQuote => ui.Font.sized(15.0, FACE_SERIF_REGULAR),
+        .SerifTitle => ui.Font.sized(26.0, FACE_SERIF_BOLD),
+        .SerifSub => ui.Font.sized(14.0, FACE_SERIF_REGULAR),
+        .RibbonTab => ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        .RibbonTabActive => ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+        .RibbonLabel => ui.Font.sized(10.0, ui.FACE_SEMIBOLD),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Button Variants & Shadow Presets
+// ---------------------------------------------------------------------------
+
+/// Visual intent for themed buttons.
+@derive(Copy, Eq, Hash, Show)
+pub enum BtnKind {
+    Primary
+    Secondary
+    Quiet
+    Amber
+    Danger
+    Ghost
+}
+
+/// Elevation shadow preset applied to `ui.Style`.
+@derive(Copy, Eq, Hash, Show)
+pub enum ShadowPreset {
+    None
+    Subtle
+    Card
+    PrimaryBtn
+    Elevated
+    Modal
+}
+
+/// Applies the blur, vertical offset, and opacity for `preset` to `s`.
+@budget(max_heap_allocs: 0)
+pub fn apply_shadow(s: ui.Style, preset: ShadowPreset, is_dark: bool) -> ui.Style {
+    match preset {
+        .None => ui.Style { shadow_blur: 0.0, shadow_dy: 0.0, shadow_alpha: 0.0, ..s },
+        .Subtle => ui.Style {
+            shadow_blur: 3.0,
+            shadow_dy: 1.0,
+            shadow_alpha: if is_dark { 0.22 } else { 0.08 },
+            ..s
+        },
+        .Card => ui.Style {
+            shadow_blur: 18.0,
+            shadow_dy: 6.0,
+            shadow_alpha: if is_dark { 0.28 } else { 0.09 },
+            ..s
+        },
+        .PrimaryBtn => ui.Style {
+            shadow_blur: 10.0,
+            shadow_dy: 2.0,
+            shadow_alpha: if is_dark { 0.30 } else { 0.16 },
+            ..s
+        },
+        .Elevated => ui.Style {
+            shadow_blur: 24.0,
+            shadow_dy: 8.0,
+            shadow_alpha: if is_dark { 0.34 } else { 0.12 },
+            ..s
+        },
+        .Modal => ui.Style {
+            shadow_blur: 48.0,
+            shadow_dy: 22.0,
+            shadow_alpha: if is_dark { 0.43 } else { 0.16 },
+            ..s
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Style Constructors
+// ---------------------------------------------------------------------------
+
+/// Button style for `kind` using the semantic tokens in `pal`.
+@budget(max_heap_allocs: 0)
+pub fn btn_style(pal: Palette, kind: BtnKind) -> ui.Style {
+    let base: ui.Style = ui.Style {
+        pad: ui.Insets.xy(11.0, 5.5),
+        radius: R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        font: font_for(.XsMed),
+        ..ui.Style.plain()
+    }
+    match kind {
+        .Primary => {
+            let tint_target: ui.Color = if pal.is_dark { rgb(0xFFFFFFu32) } else { rgb(0x000000u32) }
+            let hover_bg: ui.Color = ui.Color.over_srgb(pal.accent, tint_target, 0.10)
+            let pressed_bg: ui.Color = ui.Color.over_srgb(pal.accent, tint_target, 0.18)
+            apply_shadow(
+                ui.Style {
+                    bg: .Some(pal.accent),
+                    hover_bg: .Some(hover_bg),
+                    pressed_bg: .Some(pressed_bg),
+                    color: .Some(pal.accent_text),
+                    font: font_for(.XsMed),
+                    ..base
+                },
+                .PrimaryBtn,
+                pal.is_dark,
+            )
+        },
+        .Secondary => apply_shadow(
+            ui.Style {
+                bg: .Some(pal.accent_tint),
+                hover_bg: .Some(with_alpha(pal.accent, if pal.is_dark { 0.24 } else { 0.16 })),
+                pressed_bg: .Some(with_alpha(pal.accent, if pal.is_dark { 0.30 } else { 0.24 })),
+                border_w: 1.0,
+                border: .Some(with_alpha(pal.accent, 0.35)),
+                hover_border: .Some(with_alpha(pal.accent, 0.45)),
+                color: .Some(pal.accent),
+                ..base
+            },
+            .Subtle,
+            pal.is_dark,
+        ),
+        .Quiet => ui.Style {
+            bg: .Some(pal.btn_quiet),
+            hover_bg: .Some(pal.hover),
+            pressed_bg: .Some(pal.press),
+            border: .Some(pal.rule),
+            color: .Some(pal.ink),
+            ..base
+        },
+        .Amber => apply_shadow(
+            ui.Style {
+                bg: .Some(pal.amber_tint),
+                hover_bg: .Some(with_alpha(pal.amber, if pal.is_dark { 0.28 } else { 0.22 })),
+                pressed_bg: .Some(with_alpha(pal.amber, if pal.is_dark { 0.36 } else { 0.30 })),
+                border_w: 1.0,
+                border: .Some(with_alpha(pal.amber, 0.40)),
+                color: .Some(pal.amber),
+                font: font_for(.XsMed),
+                ..base
+            },
+            .Subtle,
+            pal.is_dark,
+        ),
+        .Danger => ui.Style {
+            bg: .Some(pal.crimson_tint),
+            hover_bg: .Some(with_alpha(pal.crimson, if pal.is_dark { 0.26 } else { 0.20 })),
+            pressed_bg: .Some(with_alpha(pal.crimson, if pal.is_dark { 0.35 } else { 0.28 })),
+            border_w: 1.0,
+            border: .Some(with_alpha(pal.crimson, 0.40)),
+            color: .Some(pal.crimson),
+            font: font_for(.XsMed),
+            ..base
+        },
+        .Ghost => ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(pal.hover),
+            pressed_bg: .Some(pal.press),
+            border: .Some(ui.Color.clear()),
+            color: .Some(pal.ink_muted),
+            hover_color: .Some(pal.ink),
+            pressed_color: .Some(pal.ink),
+            ..base
+        },
+    }
+}
+
+/// Primary card container style with continuous squircle corners, hairline border, and dual-scale elevation.
+@budget(max_heap_allocs: 0)
+pub fn card_style(pal: Palette) -> ui.Style {
+    apply_shadow(
+        ui.Style {
+            pad: ui.Insets.all(14.0),
+            radius: R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule_subtle),
+            color: .Some(pal.ink),
+            ..ui.Style.plain()
+        },
+        .Card,
+        pal.is_dark,
+    )
+}
+
+/// Elevated nested card / callout surface style.
+@budget(max_heap_allocs: 0)
+pub fn elevated_card_style(pal: Palette) -> ui.Style {
+    apply_shadow(
+        ui.Style {
+            pad: ui.Insets.all(14.0),
+            radius: R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.elevated),
+            border: .Some(pal.rule),
+            color: .Some(pal.ink),
+            ..ui.Style.plain()
+        },
+        .Elevated,
+        pal.is_dark,
+    )
+}
+
+/// Compact pill / badge style with full capsule ends.
+@budget(max_heap_allocs: 0)
+pub fn pill_style(bg: ui.Color, fg: ui.Color, border: ui.Color) -> ui.Style {
+    let bw: f32 = if border.a > 0.0 { 1.0 } else { 0.0 }
+    ui.Style {
+        pad: ui.Insets.xy(8.5, 2.5),
+        radius: R_PILL,
+        corners: ui.CornerShape.Capsule,
+        border_w: bw,
+        bg: .Some(bg),
+        border: .Some(border),
+        color: .Some(fg),
+        font: font_for(.Xxs),
+        ..ui.Style.plain()
+    }
+}
+
+/// Keyboard shortcut keycap badge style.
+@budget(max_heap_allocs: 0)
+pub fn keycap_style(pal: Palette) -> ui.Style {
+    apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(5.5, 1.5),
+            radius: R_XS,
+            corners: ui.CornerShape.Rounded,
+            border_w: 0.5,
+            bg: .Some(pal.elevated),
+            border: .Some(pal.rule),
+            color: .Some(pal.ink_muted),
+            font: font_for(.Keycap),
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    )
+}
+
+/// Text input field surface style with accent caret and focus border.
+@budget(max_heap_allocs: 0)
+pub fn input_style(pal: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0),
+        radius: R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        hover_border: .Some(ui.Color.over_srgb(pal.rule, pal.ink, 0.25)),
+        pressed_border: .Some(pal.accent),
+        color: .Some(pal.ink),
+        caret_ink: .Some(pal.accent),
+        font: font_for(.Sm),
+        ..ui.Style.plain()
+    }
+}
+
+/// Input-blocking modal backdrop scrim overlay style.
+@budget(max_heap_allocs: 0)
+pub fn modal_scrim_style(pal: Palette) -> ui.Style {
+    ui.Style {
+        bg: .Some(pal.scrim),
+        overlay: true,
+        blocks_input: true,
+        ..ui.Style.plain()
+    }
+}
+
+/// Floating modal / dialog surface style with large squircle corners and modal shadow.
+@budget(max_heap_allocs: 0)
+pub fn modal_surface_style(pal: Palette) -> ui.Style {
+    apply_shadow(
+        ui.Style {
+            pad: ui.Insets.all(20.0),
+            radius: R_LG,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            color: .Some(pal.ink),
+            clip_children: true,
+            ..ui.Style.plain()
+        },
+        .Modal,
+        pal.is_dark,
+    )
+}
+
+/// Ribbon / top toolbar band style.
+@budget(max_heap_allocs: 0)
+pub fn toolbar_style(pal: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0),
+        border_w: 1.0,
+        bg: .Some(pal.ribbon_band),
+        border: .Some(pal.rule_subtle),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    }
+}
+
+/// Sidebar / course rail container style.
+@budget(max_heap_allocs: 0)
+pub fn rail_style(pal: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.xy(10.0, 10.0),
+        border_w: 1.0,
+        bg: .Some(pal.rail),
+        border: .Some(pal.rule_subtle),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    }
+}

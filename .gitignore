@@ -1,0 +1,5 @@
+.blood/
+.blood-*/
+target/
+*.png
+.DS_Store

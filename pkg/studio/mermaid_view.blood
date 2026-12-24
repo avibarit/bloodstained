@@ -1,0 +1,256 @@
+namespace bloodstained_studio
+
+/// Builds a `mermaid.Style` matching `pal`'s dark/light semantic surface and accent tokens.
+pub fn mermaid_style_for_palette(pal: bloodstained_themes.Palette) -> mermaid.Style {
+    let st = if pal.is_dark { mermaid.Style.dark() } else { mermaid.Style.light() }
+    st.text.r = pal.ink.r
+    st.text.g = pal.ink.g
+    st.text.b = pal.ink.b
+    st.text.a = pal.ink.a
+    st.muted.r = pal.ink_muted.r
+    st.muted.g = pal.ink_muted.g
+    st.muted.b = pal.ink_muted.b
+    st.muted.a = pal.ink_muted.a
+    st.surface.r = pal.surface.r
+    st.surface.g = pal.surface.g
+    st.surface.b = pal.surface.b
+    st.surface.a = pal.surface.a
+    st.surface_border.r = pal.rule.r
+    st.surface_border.g = pal.rule.g
+    st.surface_border.b = pal.rule.b
+    st.surface_border.a = pal.rule.a
+    st.node_fill.r = pal.elevated.r
+    st.node_fill.g = pal.elevated.g
+    st.node_fill.b = pal.elevated.b
+    st.node_fill.a = pal.elevated.a
+    st.node_border.r = pal.accent.r
+    st.node_border.g = pal.accent.g
+    st.node_border.b = pal.accent.b
+    st.node_border.a = pal.accent.a
+    st.line.r = pal.ink_muted.r
+    st.line.g = pal.ink_muted.g
+    st.line.b = pal.ink_muted.b
+    st.line.a = pal.ink_muted.a
+    st.cluster_fill.r = pal.rail.r
+    st.cluster_fill.g = pal.rail.g
+    st.cluster_fill.b = pal.rail.b
+    st.cluster_fill.a = pal.rail.a
+    st.cluster_border.r = pal.rule.r
+    st.cluster_border.g = pal.rule.g
+    st.cluster_border.b = pal.rule.b
+    st.cluster_border.a = pal.rule.a
+    st.label_bg.r = pal.surface.r
+    st.label_bg.g = pal.surface.g
+    st.label_bg.b = pal.surface.b
+    st.label_bg.a = 0.92
+    st
+}
+
+/// Parses, lays out, and renders a Mermaid diagram to standalone SVG 1.1.
+/// Returns `.None` if parsing or layout fails.
+pub fn render_mermaid_svg(diagram: str) -> Option<str> {
+    let svg_doc = try {
+        mermaid.render_svg(diagram, mermaid.Style.light())?
+    } catch {
+        mermaid.Error.Empty => return .None,
+        mermaid.Error.UnsupportedDiagram { .. } => return .None,
+        mermaid.Error.Syntax { .. } => return .None,
+        mermaid.Error.LimitExceeded { .. } => return .None,
+    }
+    .Some(svg_doc)
+}
+
+/// Parses, lays out, and renders a Mermaid diagram using an explicit `mermaid.Style`.
+pub fn render_mermaid_svg_styled(diagram: str, style: mermaid.Style) -> str fails { mermaid.Error } {
+    mermaid.render_svg(diagram, style)?
+}
+
+/// Rasterizes an SVG document into straight RGBA8 pixels via Blood's pure-Blood `svg.render`.
+pub fn rasterize_mermaid_svg(svg_doc: str, width: u64, height: u64) -> svg.Surface fails { svg.Error } {
+    let bs: [u8] = svg_doc
+    svg.render(bs, width, height)?
+}
+
+priv fn mermaid_error_message(e: mermaid.Error) -> str {
+    match e {
+        .Empty => "Diagram source is empty",
+        .UnsupportedDiagram { header, line, col } => "Unsupported diagram '${header}' at line ${line}, col ${col}",
+        .Syntax { line, col, message } => "Syntax error at line ${line}, col ${col}: ${message}",
+        .LimitExceeded { kind, limit, line, col } => "Limit exceeded (${kind}, max ${limit}) at line ${line}, col ${col}",
+    }
+}
+
+priv fn paint_mermaid_scene(scene: mermaid.Scene, scale: f32, mut c: ui.canvas.Ctx) {
+    // 1. Filled rects & triangulated fills (clusters, node bodies, arrowheads).
+    for f in scene.fills {
+        match f {
+            .Rect { x, y, w, h, color, .. } => {
+                let col = ui.Color { r: color.r, g: color.g, b: color.b, a: color.a }
+                let p0 = ui.canvas.Pt.new(x * scale, y * scale)
+                let p1 = ui.canvas.Pt.new((x + w) * scale, y * scale)
+                let p2 = ui.canvas.Pt.new((x + w) * scale, (y + h) * scale)
+                let p3 = ui.canvas.Pt.new(x * scale, (y + h) * scale)
+                c.tri_solid(p0, p1, p2, col, 0u32)
+                c.tri_solid(p0, p2, p3, col, 0u32)
+            },
+            .Tris { from, len, color, .. } => {
+                let col = ui.Color { r: color.r, g: color.g, b: color.b, a: color.a }
+                let start = from.to_u64()
+                let end = start + len.to_u64()
+                for ti in start..end {
+                    if ti < scene.tris.len() {
+                        let t = scene.tris[ti]
+                        c.tri_solid(
+                            ui.canvas.Pt.new(t.a.x * scale, t.a.y * scale),
+                            ui.canvas.Pt.new(t.b.x * scale, t.b.y * scale),
+                            ui.canvas.Pt.new(t.c.x * scale, t.c.y * scale),
+                            col,
+                            t.sharp_bits,
+                        )
+                    }
+                }
+            },
+        }
+    }
+
+    // 2. Vector strokes (edges, node borders, cluster borders).
+    for s in scene.strokes {
+        let col = ui.Color { r: s.color.r, g: s.color.g, b: s.color.b, a: s.color.a }
+        let st = ui.canvas.StrokeStyle {
+            width: std.f32.max(0.75, s.width * scale),
+            ink: col,
+            caps: if s.round_cap { ui.CAP_ROUND } else { 0u32 },
+        }
+        match s.kind {
+            .Line => {
+                c.line(
+                    ui.canvas.Pt.new(s.p0.x * scale, s.p0.y * scale),
+                    ui.canvas.Pt.new(s.p1.x * scale, s.p1.y * scale),
+                    st,
+                )
+            },
+            .QuadBezier => {
+                c.quad_bezier(
+                    ui.canvas.Pt.new(s.p0.x * scale, s.p0.y * scale),
+                    ui.canvas.Pt.new(s.ctrl.x * scale, s.ctrl.y * scale),
+                    ui.canvas.Pt.new(s.p1.x * scale, s.p1.y * scale),
+                    st,
+                )
+            },
+            .Arc => {
+                c.arc(
+                    ui.canvas.Pt.new(s.p0.x * scale, s.p0.y * scale),
+                    s.p1.x * scale,
+                    s.ctrl.x,
+                    s.ctrl.y,
+                    st,
+                )
+            },
+        }
+    }
+}
+
+/// Renders a framed Mermaid diagram card.
+/// On valid input: renders the diagram using Blood's `mermaid` layout engine onto `ui.View.canvas_static`
+/// and validates standalone SVG rasterization via `svg.render`.
+/// On parse or layout error: renders a clean framed `Crimson` callout card with error coordinates.
+pub fn draw_mermaid_card<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    diagram: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let mstyle = mermaid_style_for_palette(pal)
+    let frame_st = v.style(bloodstained_themes.card_style(pal))
+    let hdr_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let meta_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+
+    let parsed = try {
+        mermaid.parse_with_limits(diagram, mstyle.limits)?
+    } catch {
+        e => {
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: frame_st }, |mut v| {
+                if !title.is_empty() {
+                    v.text("title", title, hdr_st)
+                }
+                bloodstained_kit.draw_callout(mut v, "err", .Crimson, "Mermaid diagram error", mermaid_error_message(e), pal)
+            })
+            return
+        }
+    }
+
+    let scene = try {
+        mermaid.layout(parsed, mstyle)?
+    } catch {
+        e => {
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: frame_st }, |mut v| {
+                if !title.is_empty() {
+                    v.text("title", title, hdr_st)
+                }
+                bloodstained_kit.draw_callout(mut v, "err", .Crimson, "Mermaid layout error", mermaid_error_message(e), pal)
+            })
+            return
+        }
+    }
+
+    let node_count = scene.nodes.len()
+    let edge_count = scene.edges.len()
+    let scale = if scene.fit_scale > 0.1 && std.f32.is_finite(scene.fit_scale) { scene.fit_scale } else { 1.0 }
+    let cw: f32 = std.f32.max(120.0, scene.width * scale)
+    let ch: f32 = std.f32.max(80.0, scene.height * scale)
+
+    // Rasterize SVG via pure-Blood svg.render to verify full SVG export pipeline compatibility.
+    let svg_doc = mermaid.to_svg(scene, mstyle)
+    let rw: u64 = std.num.clamp<u64>(cw.to_u64(), 1u64, 1024u64)
+    let rh: u64 = std.num.clamp<u64>(ch.to_u64(), 1u64, 1024u64)
+    let raster_ok: bool = try {
+        let _ = rasterize_mermaid_svg(svg_doc, rw, rh)?
+        true
+    } catch {
+        svg.Error.CanvasTooLarge { .. } => false,
+        svg.Error.InvalidDimension => false,
+    }
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: frame_st }, |mut v| {
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+            v.row("left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                let heading = if title.is_empty() { "Mermaid Diagram" } else { title }
+                v.text("title", heading, hdr_st)
+                bloodstained_kit.draw_pill(
+                    mut v,
+                    "badge",
+                    if raster_ok { "SVG" } else { "Vector" },
+                    pal.accent_tint,
+                    pal.accent,
+                    bloodstained_themes.with_alpha(pal.accent, 0.3),
+                )
+            })
+            v.text("stats", "${node_count} nodes · ${edge_count} edges", meta_st)
+        })
+        bloodstained_kit.draw_divider(mut v, "rule", pal)
+
+        v.canvas_static("diagram", ui.Size { w: cw, h: ch }, |mut c| {
+            paint_mermaid_scene(scene, scale, mut c)
+        })
+
+        // Show accessible node labels beneath the vector canvas.
+        if node_count > 0u64 {
+            v.row("labels", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                for ni in 0u64..node_count {
+                    let node = scene.nodes[ni]
+                    let lbl = if !node.lines.is_empty() { node.lines[0u64] } else { node.key }
+                    bloodstained_kit.draw_pill(mut v, "n_${ni}", lbl, pal.elevated, pal.ink, pal.rule)
+                }
+            })
+        }
+    })
+}

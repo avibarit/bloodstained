@@ -1,0 +1,11 @@
+Package {
+    name: "bloodstained_devtools"
+    version: "0.1.0"
+    entry: "bloodstained_devtools.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "bloodstained_core", source: .Path { path: "../core" } }
+        Dep { name: "bloodstained_themes", source: .Path { path: "../themes" } }
+    ]
+}

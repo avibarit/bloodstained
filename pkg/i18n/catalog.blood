@@ -1,0 +1,258 @@
+namespace bloodstained_i18n
+
+/// Templates for each CLDR plural category. Empty slots fall back to `other`.
+@derive(Eq, Show)
+pub struct PluralForms {
+    pub zero: str,
+    pub one: str,
+    pub two: str,
+    pub few: str,
+    pub many: str,
+    pub other: str,
+}
+
+/// Creates a [[PluralForms]] with only the required `other` template populated.
+pub fn PluralForms.new(other: str) -> PluralForms {
+    PluralForms {
+        zero: "",
+        one: "",
+        two: "",
+        few: "",
+        many: "",
+        other: other.clone(),
+    }
+}
+
+/// Creates a [[PluralForms]] with `one` and `other` templates populated.
+pub fn PluralForms.one_other(one: str, other: str) -> PluralForms {
+    PluralForms {
+        zero: "",
+        one: one.clone(),
+        two: "",
+        few: "",
+        many: "",
+        other: other.clone(),
+    }
+}
+
+/// Selects the template for `category`, falling back to `other` if that slot is empty.
+pub fn PluralForms.select(forms: PluralForms, category: PluralCategory) -> str {
+    let picked = match category {
+        .Zero => forms.zero,
+        .One => forms.one,
+        .Two => forms.two,
+        .Few => forms.few,
+        .Many => forms.many,
+        .Other => forms.other,
+    }
+    if picked.is_empty() {
+        forms.other.clone()
+    } else {
+        picked.clone()
+    }
+}
+
+priv fn make_entry_key(locale_tag: str, key: str) -> str {
+    let out = locale_tag.clone()
+    std.text.push_byte(mut out, 31u8)
+    out.push(key)
+    out
+}
+
+priv fn lookup_var(vars: [(str, str)], name: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < vars.len() {
+        let (k, v) = vars[i]
+        if k == name {
+            return .Some(v.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Interpolates `{name}` placeholders in `template` using `vars`.
+/// Escaped braces `{{` and `}}` emit literal `{` and `}`.
+/// Unknown placeholders are preserved verbatim.
+pub fn interpolate(template: str, vars: [(str, str)]) -> str {
+    let out = std.bytes.Bytes.with_capacity(template.len())
+    let n = template.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = template.byte(i)
+        if b == '{' {
+            if i + 1u64 < n && template.byte(i + 1u64) == '{' {
+                out.push_byte('{')
+                i += 2u64
+                continue
+            }
+            let close = i + 1u64
+            let found = false
+            while close < n {
+                if template.byte(close) == '}' {
+                    found = true
+                    break
+                }
+                close += 1u64
+            }
+            if found && close > i + 1u64 {
+                let name_buf = std.bytes.Bytes.with_capacity(close - i - 1u64)
+                let j = i + 1u64
+                while j < close {
+                    name_buf.push_byte(template.byte(j))
+                    j += 1u64
+                }
+                let name = try { name_buf.to_str()? } catch { std.Malformed => "" }
+                match lookup_var(vars, name) {
+                    .Some(val) => out.push_str(val),
+                    .None => {
+                        out.push_byte('{')
+                        out.push_str(name)
+                        out.push_byte('}')
+                    },
+                }
+                i = close + 1u64
+            } else {
+                out.push_byte('{')
+                i += 1u64
+            }
+        } else if b == '}' && i + 1u64 < n && template.byte(i + 1u64) == '}' {
+            out.push_byte('}')
+            i += 2u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed => template.clone() }
+}
+
+/// Locale-keyed message and plural template catalog with automatic BCP-47 fallback.
+pub struct MessageCatalog {
+    priv default_locale: str,
+    priv messages: Map<str, str>,
+    priv plurals: Map<str, PluralForms>,
+}
+
+/// Creates an empty [[MessageCatalog]] with the given normalized default locale tag.
+pub fn MessageCatalog.new(default_locale: str) -> MessageCatalog {
+    MessageCatalog {
+        default_locale: parse_locale(default_locale).to_tag(),
+        messages: Map.new(),
+        plurals: Map.new(),
+    }
+}
+
+/// Returns the catalog's normalized default locale tag.
+pub fn MessageCatalog.default_tag(cat: MessageCatalog) -> str {
+    cat.default_locale.clone()
+}
+
+/// Inserts or replaces a plain message template for `(locale_tag, key)`.
+pub fn MessageCatalog.add(mut cat: MessageCatalog, locale_tag: str, key: str, template: str) {
+    let norm = parse_locale(locale_tag).to_tag()
+    cat.messages.insert(make_entry_key(norm, key), template.clone())
+}
+
+/// Inserts or replaces plural message templates for `(locale_tag, key)`.
+pub fn MessageCatalog.add_plural(mut cat: MessageCatalog, locale_tag: str, key: str, forms: PluralForms) {
+    let norm = parse_locale(locale_tag).to_tag()
+    cat.plurals.insert(make_entry_key(norm, key), forms.clone())
+}
+
+priv fn find_message_in_chain(cat: MessageCatalog, chain: Vec<str>, key: str) -> Option<str> {
+    let i: u64 = 0u64
+    while i < chain.len() {
+        let entry_key = make_entry_key(chain[i], key)
+        match cat.messages.get_view(entry_key) {
+            .Some(tpl) => return .Some(tpl.to_owned()),
+            .None => {},
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_plural_in_chain(cat: MessageCatalog, chain: Vec<str>, key: str) -> Option<(str, PluralForms)> {
+    let i: u64 = 0u64
+    while i < chain.len() {
+        let tag = chain[i].clone()
+        let entry_key = make_entry_key(tag, key)
+        match cat.plurals.get_view(entry_key) {
+            .Some(forms) => {
+                let copy = PluralForms {
+                    zero: forms.zero.clone(),
+                    one: forms.one.clone(),
+                    two: forms.two.clone(),
+                    few: forms.few.clone(),
+                    many: forms.many.clone(),
+                    other: forms.other.clone(),
+                }
+                return .Some((tag, copy))
+            },
+            .None => {},
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns `true` when `key` resolves for `loc` or the default locale fallback chain.
+pub fn MessageCatalog.has(cat: MessageCatalog, loc: Locale, key: str) -> bool {
+    if find_message_in_chain(cat, loc.fallback_chain(), key).is_some() {
+        return true
+    }
+    let def_chain = parse_locale(cat.default_locale).fallback_chain()
+    find_message_in_chain(cat, def_chain, key).is_some()
+}
+
+/// Translates `key` for `loc`, falling back along `loc.fallback_chain()`,
+/// then the catalog's default locale chain, and finally returning `key`.
+pub fn MessageCatalog.translate(cat: MessageCatalog, loc: Locale, key: str, vars: [(str, str)]) -> str {
+    let found = find_message_in_chain(cat, loc.fallback_chain(), key)
+    let tpl = match found {
+        .Some(t) => t,
+        .None => {
+            let def_chain = parse_locale(cat.default_locale).fallback_chain()
+            match find_message_in_chain(cat, def_chain, key) {
+                .Some(t) => t,
+                .None => return key.clone(),
+            }
+        },
+    }
+    interpolate(tpl, vars)
+}
+
+/// Translates a pluralized message for `loc` and `count`.
+/// Automatically supplies `{count}` formatted for `loc` unless overridden in `vars`.
+pub fn MessageCatalog.translate_plural(cat: MessageCatalog, loc: Locale, key: str, count: i64, vars: [(str, str)]) -> str {
+    let matched = find_plural_in_chain(cat, loc.fallback_chain(), key)
+    let (matched_tag, forms) = match matched {
+        .Some(pair) => pair,
+        .None => {
+            let def_chain = parse_locale(cat.default_locale).fallback_chain()
+            match find_plural_in_chain(cat, def_chain, key) {
+                .Some(pair) => pair,
+                .None => return key.clone(),
+            }
+        },
+    }
+    let plural_cat = cardinal_plural(matched_tag, count)
+    let tpl = forms.select(plural_cat)
+
+    let all_vars: Vec<(str, str)> = []
+    let has_count = false
+    let i: u64 = 0u64
+    while i < vars.len() {
+        let (k, v) = vars[i]
+        if k == "count" {
+            has_count = true
+        }
+        all_vars.push((k.clone(), v.clone()))
+        i += 1u64
+    }
+    if !has_count {
+        all_vars.push(("count", format_int(loc, count)))
+    }
+    interpolate(tpl, all_vars.view_of())
+}

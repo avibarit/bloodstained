@@ -1,0 +1,229 @@
+namespace bloodstained_core
+
+/// Latest-wins query coordinator fenced by a monotonic [[Seq]].
+/// Issuing a new query supersedes any prior in-flight query so stale replies are ignored.
+pub struct Latest<R> {
+    priv seq: Seq,
+    priv pending: Option<Attempt>,
+    priv last_query_rev: u64,
+    priv accepted_query_rev: Option<u64>,
+    priv result_rev: u64,
+    priv latest_value: Option<R>,
+}
+
+/// Creates an idle [[Latest]] coordinator with no pending query and no stored value.
+pub fn Latest.new<R>() -> Latest<R> {
+    Latest {
+        seq: Seq.new(),
+        pending: .None,
+        last_query_rev: 0u64,
+        accepted_query_rev: .None,
+        result_rev: 0u64,
+        latest_value: .None,
+    }
+}
+
+/// Starts a new query for `query_rev`, superseding any previous in-flight attempt.
+/// Returns the fencing [[Attempt]] that must be presented to [[Latest.accept]].
+pub fn Latest.begin_query<R>(mut l: Latest<R>, query_rev: u64) -> Attempt {
+    let attempt = l.seq.next()
+    l.pending = .Some(attempt)
+    l.last_query_rev = query_rev
+    attempt
+}
+
+/// Accepts `result` only if `attempt` matches the currently pending latest attempt.
+/// Returns `true` when stored (clearing pending state and bumping `rev()`), or `false`
+/// when `attempt` is stale, invalid, cancelled, or already accepted.
+pub fn Latest.accept<R>(mut l: Latest<R>, attempt: Attempt, move result: R) -> bool {
+    let current = match l.pending {
+        .Some(a) => a,
+        .None => return false,
+    }
+    if !attempt.matches(current) {
+        return false
+    }
+    l.pending = .None
+    l.latest_value = .Some(move result)
+    l.accepted_query_rev = .Some(l.last_query_rev)
+    l.result_rev = l.result_rev + 1u64
+    true
+}
+
+/// Cancels any in-flight query and invalidates its token while keeping the last accepted value.
+pub fn Latest.cancel<R>(mut l: Latest<R>) {
+    if l.pending is .Some(_) {
+        let _ = l.seq.next()
+        l.pending = .None
+    }
+}
+
+/// Cancels any in-flight query and clears the stored value.
+pub fn Latest.clear<R>(mut l: Latest<R>) {
+    let _ = l.seq.next()
+    l.pending = .None
+    l.accepted_query_rev = .None
+    l.latest_value = .None
+    l.result_rev = l.result_rev + 1u64
+}
+
+/// Returns `true` while a query is in flight (begun and neither accepted nor cancelled).
+pub fn Latest.is_pending<R>(l: Latest<R>) -> bool {
+    l.pending.is_some()
+}
+
+/// Returns the currently pending [[Attempt]], or [[Attempt.none]] when idle.
+pub fn Latest.pending_attempt<R>(l: Latest<R>) -> Attempt {
+    l.pending ?? Attempt.none()
+}
+
+/// Returns the `query_rev` passed to the most recent [[Latest.begin_query]] call.
+pub fn Latest.query_rev<R>(l: Latest<R>) -> u64 {
+    l.last_query_rev
+}
+
+/// Returns the `query_rev` of the currently stored result, if any.
+pub fn Latest.accepted_query_rev<R>(l: Latest<R>) -> Option<u64> {
+    l.accepted_query_rev
+}
+
+/// Returns the revision counter incremented whenever a result is accepted or cleared.
+pub fn Latest.rev<R>(l: Latest<R>) -> u64 {
+    l.result_rev
+}
+
+/// Borrows the latest accepted value without cloning, or `.None` if none has been accepted.
+pub fn Latest.value<R>(l: Latest<R>) -> Option<view R> {
+    match l.latest_value {
+        .Some(v) => .Some(v),
+        .None => .None,
+    }
+}
+
+/// Returns a cloned copy of the latest accepted value, or `.None` if absent.
+pub fn Latest.value_cloned<R: std.Clone>(l: Latest<R>) -> Option<R> {
+    match l.latest_value {
+        .Some(v) => .Some(v.clone()),
+        .None => .None,
+    }
+}
+
+/// Moves the latest accepted value out, leaving the coordinator without a stored value.
+pub fn Latest.take_value<R: std.Storable>(mut l: Latest<R>) -> Option<R> {
+    l.accepted_query_rev = .None
+    std.mem.replace(mut l.latest_value, .None)
+}
+
+/// Reactive value latch paired with a monotonic revision counter.
+pub struct Live<T> {
+    priv current: T,
+    priv revision: u64,
+}
+
+/// Creates a [[Live]] latch holding `initial` at revision `0`.
+pub fn Live.new<T>(move initial: T) -> Live<T> {
+    Live { current: move initial, revision: 0u64 }
+}
+
+/// Borrows the current value without cloning.
+pub fn Live.get<T>(l: Live<T>) -> view T {
+    l.current
+}
+
+/// Returns a cloned copy of the current value.
+pub fn Live.get_cloned<T: std.Clone>(l: Live<T>) -> T {
+    l.current.clone()
+}
+
+/// Returns the revision counter (`0` initially, incremented on each change).
+pub fn Live.rev<T>(l: Live<T>) -> u64 {
+    l.revision
+}
+
+/// Returns `true` when the latch has changed since `seen_rev`.
+pub fn Live.is_newer_than<T>(l: Live<T>, seen_rev: u64) -> bool {
+    l.revision > seen_rev
+}
+
+/// Updates the value if `next != current`, incrementing `rev()` and returning `true`.
+/// Returns `false` without bumping `rev()` when the value is unchanged.
+pub fn Live.set<T: std.Eq>(mut l: Live<T>, move next: T) -> bool {
+    if l.current == next {
+        return false
+    }
+    l.current = move next
+    l.revision = l.revision + 1u64
+    true
+}
+
+/// Replaces the value unconditionally and increments `rev()`.
+pub fn Live.set_force<T>(mut l: Live<T>, move next: T) {
+    l.current = move next
+    l.revision = l.revision + 1u64
+}
+
+/// Logical-clock debounce scheduler. No ambient clock service is required;
+/// callers drive time explicitly via `now_ms`.
+@derive(Copy, Eq, Show)
+pub struct Debouncer {
+    priv deadline: Option<u64>,
+}
+
+/// Creates an idle [[Debouncer]].
+pub fn Debouncer.new() -> Debouncer {
+    Debouncer { deadline: .None }
+}
+
+fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    let max = 18446744073709551615u64
+    if a > max - b {
+        max
+    } else {
+        a + b
+    }
+}
+
+/// Schedules (or reschedules) firing for `now_ms + delay_ms` (saturating on overflow).
+pub fn Debouncer.trigger(mut d: Debouncer, now_ms: u64, delay_ms: u64) {
+    d.deadline = .Some(saturating_add_u64(now_ms, delay_ms))
+}
+
+/// Returns `true` and disarms if a debounce deadline is armed and `now_ms >= deadline`.
+pub fn Debouncer.poll(mut d: Debouncer, now_ms: u64) -> bool {
+    match d.deadline {
+        .Some(due) if now_ms >= due => {
+            d.deadline = .None
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Cancels any armed debounce deadline.
+pub fn Debouncer.cancel(mut d: Debouncer) {
+    d.deadline = .None
+}
+
+/// Returns `true` when a debounce deadline is currently armed.
+pub fn Debouncer.is_pending(d: Debouncer) -> bool {
+    d.deadline.is_some()
+}
+
+/// Returns the scheduled deadline in milliseconds, or `.None` when idle.
+pub fn Debouncer.deadline_ms(d: Debouncer) -> Option<u64> {
+    d.deadline
+}
+
+/// Returns milliseconds remaining until the armed deadline (`0` if overdue), or `.None` when idle.
+pub fn Debouncer.remaining_ms(d: Debouncer, now_ms: u64) -> Option<u64> {
+    match d.deadline {
+        .Some(due) => {
+            if now_ms >= due {
+                .Some(0u64)
+            } else {
+                .Some(due - now_ms)
+            }
+        },
+        .None => .None,
+    }
+}

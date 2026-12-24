@@ -1,0 +1,315 @@
+/// Headless `ui.FakeShell` + `ui.OutlineText` tests for `dock.blood`.
+namespace bloodstained_shell
+
+priv fn dock_approx(a: f32, b: f32, eps: f32) -> bool {
+    let d = a - b
+    (if d < 0.0 { 0.0 - d } else { d }) <= eps
+}
+
+@derive(Copy, Eq)
+priv enum DockTestMsg {
+    SelectPane { idx: u64 }
+    ClosePane { idx: u64 }
+    ToggleCollapse
+    PreviewAction
+}
+
+@derive(Copy)
+priv struct DockTestState {
+    active_pane: u64 = 0u64
+    closed_pane: u64 = 999u64
+    close_count: u64 = 0u64
+    collapsed: bool = false
+    toggle_count: u64 = 0u64
+    left_collapsed: bool = false
+    right_collapsed: bool = false
+    bottom_collapsed: bool = false
+    show_bottom: bool = true
+    preview_clicks: u64 = 0u64
+    show_subtitle: bool = true
+}
+
+priv fn on_dock_msg(
+    mut s: DockTestState,
+    move msg: DockTestMsg,
+    move cmds: ui.Cmds<DockTestMsg>,
+) -> ui.Cmds<DockTestMsg> {
+    match move msg {
+        .SelectPane { idx } => s.active_pane = idx
+        .ClosePane { idx } => {
+            s.closed_pane = idx
+            s.close_count = s.close_count + 1u64
+        }
+        .ToggleCollapse => {
+            s.collapsed = !s.collapsed
+            s.toggle_count = s.toggle_count + 1u64
+        }
+        .PreviewAction => s.preview_clicks = s.preview_clicks + 1u64
+    }
+    cmds
+}
+
+// ---------------------------------------------------------------------------
+// DockGroupState Unit Tests
+// ---------------------------------------------------------------------------
+
+test "DockGroupState tab add, select, close, and collapse behavior" {
+    let initial: Vec<str> = ["Explorer", "Search"]
+    let st = DockGroupState.new(move initial)
+    assert st.tabs.len() == 2u64
+    assert st.active == 0u64
+    assert !st.collapsed
+
+    let idx = st.add_tab("Outline")
+    assert idx == 2u64
+    assert st.tabs.len() == 3u64
+
+    // Select clamps to last valid index
+    assert st.select(99u64) == 2u64
+    assert st.active == 2u64
+    assert st.select(1u64) == 1u64
+
+    // Closing a tab before active shifts active left to track the same tab
+    let closed0 = st.close(0u64)
+    assert closed0 is .Some(t0) && t0 == "Explorer"
+    assert st.tabs.len() == 2u64
+    assert st.active == 0u64
+    assert st.tabs[st.active] == "Search"
+
+    // Closing out of bounds returns None
+    assert st.close(10u64) is .None
+
+    // Closing the active last tab clamps active
+    let _ = st.select(1u64)
+    let closed_last = st.close(1u64)
+    assert closed_last is .Some(tl) && tl == "Outline"
+    assert st.active == 0u64
+
+    // Closing the final remaining tab empties the group with active = 0
+    let _ = st.close(0u64)
+    assert st.tabs.is_empty()
+    assert st.active == 0u64
+    assert st.select(3u64) == 0u64
+
+    // Collapse toggles back and forth
+    assert st.toggle_collapse()
+    assert st.collapsed
+    assert !st.toggle_collapse()
+    assert !st.collapsed
+}
+
+// ---------------------------------------------------------------------------
+// draw_dock_group Headless UI Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_dock_group_fixture(s: DockTestState, mut v: ui.View<DockTestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let panes: [DockPaneSpec<DockTestMsg>; 2] = [
+        DockPaneSpec { id: "explorer", title: "Explorer", closable: false },
+        DockPaneSpec { id: "search", title: "Search", closable: true },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_dock_group(
+            mut v,
+            "dock",
+            panes,
+            s.active_pane,
+            s.collapsed,
+            pal,
+            |i| { .SelectPane { idx: i } },
+            |i| { .ClosePane { idx: i } },
+            .ToggleCollapse,
+        ) { mut v =>
+            let txt_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+            v.text("content", "Panel body", txt_st)
+        }
+    }
+}
+
+test "draw_dock_group routes tab select, optional close, and collapse toggle" {
+    let scene = ui.Scene.open<DockTestMsg>(128u64, 360.0, 420.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = DockTestState {}
+
+    let _ = scene.step_with(st, mut sh, tx, draw_dock_group_fixture)
+
+    let dock_id = ui.Id.root().child("root").child("dock")
+    let tabs_id = dock_id.child("header").child("tabs")
+    let explorer_btn = tabs_id.child("explorer").child("inner").child("btn")
+    let explorer_close = tabs_id.child("explorer").child("inner").child("close")
+    let search_btn = tabs_id.child("search").child("inner").child("btn")
+    let search_close = tabs_id.child("search").child("inner").child("close")
+    let collapse_btn = dock_id.child("header").child("collapse")
+    let body_id = dock_id.child("body")
+
+    // Expanded group fills height and renders body and only optional close buttons
+    let .Some(dr_open) = scene.rect_of(dock_id) else { assert false; return }
+    assert dock_approx(dr_open.h, 420.0, 0.5)
+    assert scene.rect_of(body_id) is .Some(_)
+    assert scene.rect_of(explorer_close) is .None
+    assert scene.rect_of(search_close) is .Some(_)
+
+    // Select second tab
+    scene.input_with(mut st, .Activate { id: search_btn }, draw_dock_group_fixture, on_dock_msg)
+    assert st.active_pane == 1u64
+
+    // Select first tab
+    scene.input_with(mut st, .Activate { id: explorer_btn }, draw_dock_group_fixture, on_dock_msg)
+    assert st.active_pane == 0u64
+
+    // Close second tab
+    scene.input_with(mut st, .Activate { id: search_close }, draw_dock_group_fixture, on_dock_msg)
+    assert st.closed_pane == 1u64
+    assert st.close_count == 1u64
+
+    // Collapse group via header toggle button
+    scene.input_with(mut st, .Activate { id: collapse_btn }, draw_dock_group_fixture, on_dock_msg)
+    assert st.collapsed
+    assert st.toggle_count == 1u64
+
+    let _ = scene.step_with(st, mut sh, tx, draw_dock_group_fixture)
+    let .Some(dr_closed) = scene.rect_of(dock_id) else { assert false; return }
+    assert dock_approx(dr_closed.h, DOCK_HEADER_H + 2.0, 0.5)
+    assert scene.rect_of(body_id) is .None
+}
+
+// ---------------------------------------------------------------------------
+// draw_dock_workspace Headless UI Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_workspace_fixture(s: DockTestState, mut v: ui.View<DockTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let txt_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+    let left_sp = bloodstained_headless.SplitDrag.new(0.20, 120.0, 240.0)
+    let right_sp = bloodstained_headless.SplitDrag.new(0.75, 200.0, 120.0)
+    let bottom_sp: Option<bloodstained_headless.SplitDrag> = if s.show_bottom {
+        .Some(bloodstained_headless.SplitDrag.new(0.70, 150.0, 80.0))
+    } else {
+        .None
+    }
+    draw_dock_workspace(
+        mut v,
+        "ws",
+        1002.0,
+        601.0,
+        left_sp,
+        right_sp,
+        bottom_sp,
+        DockCollapse {
+            left: s.left_collapsed,
+            right: s.right_collapsed,
+            bottom: s.bottom_collapsed,
+        },
+        pal,
+        |mut v| { v.text("l", "Left", txt_st) },
+        |mut v| { v.text("c", "Center", txt_st) },
+        |mut v| { v.text("r", "Right", txt_st) },
+        |mut v| { v.text("b", "Bottom", txt_st) },
+    )
+}
+
+test "draw_dock_workspace sizes 3 zones plus optional bottom dock and collapses cleanly" {
+    let scene = ui.Scene.open<DockTestMsg>(128u64, 1002.0, 601.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = DockTestState {}
+
+    let _ = scene.step_with(st, mut sh, tx, draw_workspace_fixture)
+    let ws = ui.Id.root().child("ws")
+    let cz = ws.child("center-zone")
+    let .Some(lr) = scene.rect_of(ws.child("left")) else { assert false; return }
+    let .Some(cr) = scene.rect_of(cz.child("center")) else { assert false; return }
+    let .Some(br) = scene.rect_of(cz.child("bottom")) else { assert false; return }
+    let .Some(rr) = scene.rect_of(ws.child("right")) else { assert false; return }
+
+    // 1002 - 1 = 1001 => left = 200.2, rest = 800.8; 800.8 - 1 = 799.8 => center = 599.85, right = 199.95
+    assert dock_approx(lr.w, 200.2, 1.0)
+    assert dock_approx(cr.w, 599.85, 1.0)
+    assert dock_approx(rr.w, 199.95, 1.0)
+    // 601 - 1 = 600 => center = 420, bottom = 180
+    assert dock_approx(cr.h, 420.0, 1.0)
+    assert dock_approx(br.h, 180.0, 1.0)
+
+    // Collapse left, right, and bottom => center claims full workspace
+    st.left_collapsed = true
+    st.right_collapsed = true
+    st.bottom_collapsed = true
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_workspace_fixture)
+    let .Some(lr2) = scene.rect_of(ws.child("left")) else { assert false; return }
+    let .Some(rr2) = scene.rect_of(ws.child("right")) else { assert false; return }
+    let .Some(cr2) = scene.rect_of(cz.child("center")) else { assert false; return }
+    let .Some(br2) = scene.rect_of(cz.child("bottom")) else { assert false; return }
+    assert dock_approx(lr2.w, 0.0, 0.5)
+    assert dock_approx(rr2.w, 0.0, 0.5)
+    assert dock_approx(br2.h, 0.0, 0.5)
+    assert dock_approx(cr2.w, 1002.0, 0.5)
+    assert dock_approx(cr2.h, 601.0, 0.5)
+
+    // Omitting bottom_split altogether also keeps center at full height
+    st.left_collapsed = false
+    st.right_collapsed = false
+    st.bottom_collapsed = false
+    st.show_bottom = false
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_workspace_fixture)
+    let .Some(cr3) = scene.rect_of(cz.child("center")) else { assert false; return }
+    let .Some(br3) = scene.rect_of(cz.child("bottom")) else { assert false; return }
+    assert dock_approx(br3.h, 0.0, 0.5)
+    assert dock_approx(cr3.h, 601.0, 0.5)
+}
+
+// ---------------------------------------------------------------------------
+// draw_hover_card Headless UI Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_hover_card_fixture(s: DockTestState, mut v: ui.View<DockTestMsg>) {
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let sub = if s.show_subtitle { "fn bloodstained_shell.draw_hover_card" } else { "" }
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_hover_card(mut v, "hover", "draw_hover_card", sub, 280.0, pal) { mut v =>
+            let desc_st = v.style(ui.Style {
+                color: .Some(pal.ink_muted),
+                font: bloodstained_themes.font_for(.Sm),
+                ..ui.Style.plain()
+            })
+            let btn_st = v.style(bloodstained_themes.btn_style(pal, .Secondary))
+            v.text("desc", "Elevated preview card.", desc_st)
+            v.button_box("action", "Jump to def", .Hug, .Hug, btn_st, .PreviewAction)
+        }
+    }
+}
+
+test "draw_hover_card renders title, optional subtitle, fixed width, and interactive body" {
+    let scene = ui.Scene.open<DockTestMsg>(96u64, 480.0, 300.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = DockTestState { show_subtitle: true }
+
+    let _ = scene.step_with(st, mut sh, tx, draw_hover_card_fixture)
+    let card = ui.Id.root().child("root").child("hover")
+    let hdr = card.child("header")
+    let .Some(cr) = scene.rect_of(card) else { assert false; return }
+    assert dock_approx(cr.w, 280.0, 0.5)
+    assert cr.h > 40.0
+    assert scene.rect_of(hdr.child("title")) is .Some(_)
+    assert scene.rect_of(hdr.child("subtitle")) is .Some(_)
+    assert scene.rect_of(card.child("divider")) is .Some(_)
+
+    let action_btn = card.child("body").child("action")
+    scene.input_with(mut st, .Activate { id: action_btn }, draw_hover_card_fixture, on_dock_msg)
+    assert st.preview_clicks == 1u64
+
+    // Empty subtitle omits subtitle node
+    st.show_subtitle = false
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_hover_card_fixture)
+    assert scene.rect_of(hdr.child("subtitle")) is .None
+}

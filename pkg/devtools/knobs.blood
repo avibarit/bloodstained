@@ -1,0 +1,389 @@
+/// Pure-Blood live knobs registry and overlay HUD panel for `bloodstained_devtools`.
+namespace bloodstained_devtools
+
+/// Value and bounds for a tunable live knob.
+@derive(Eq, Copy)
+pub enum KnobKind {
+    Float { value: f32, min: f32, max: f32, step: f32 }
+    Int { value: i64, min: i64, max: i64 }
+    Bool { value: bool }
+}
+
+/// One registered knob entry displayed in the devtools HUD panel.
+pub struct KnobEntry {
+    pub id: str
+    pub label: str
+    pub group: str
+    pub kind: KnobKind
+}
+
+/// Registry of tunable runtime parameters with bounds clamping and reset-to-default support.
+pub struct KnobRegistry {
+    entries: Vec<KnobEntry>
+    defaults: Vec<KnobKind>
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(v) { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_bounds_f32(lo: f32, hi: f32) -> (f32, f32) {
+    let a = if std.f32.is_finite(lo) { lo } else { 0.0 }
+    let b = if std.f32.is_finite(hi) { hi } else { a }
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_step_f32(step: f32) -> f32 {
+    if std.f32.is_finite(step) && step > 0.0 { step } else { 1.0 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sanitize_bounds_i64(lo: i64, hi: i64) -> (i64, i64) {
+    if lo <= hi { (lo, hi) } else { (hi, lo) }
+}
+
+priv fn find_knob(r: KnobRegistry, id: str) -> Option<u64> {
+    for i in 0u64..r.entries.len() {
+        if r.entries[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn upsert_knob(mut r: KnobRegistry, id: str, label: str, group: str, kind: KnobKind) {
+    match find_knob(r, id) {
+        .Some(i) => {
+            r.entries[i] = KnobEntry {
+                id: id.clone(),
+                label: label.clone(),
+                group: group.clone(),
+                kind,
+            }
+            r.defaults[i] = kind
+        }
+        .None => {
+            r.entries.push(KnobEntry {
+                id: id.clone(),
+                label: label.clone(),
+                group: group.clone(),
+                kind,
+            })
+            r.defaults.push(kind)
+        }
+    }
+}
+
+/// Creates an empty `KnobRegistry`.
+pub fn KnobRegistry.new() -> KnobRegistry {
+    KnobRegistry { entries: Vec.new<KnobEntry>(), defaults: Vec.new<KnobKind>() }
+}
+
+/// Number of registered knobs.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.len(r: KnobRegistry) -> u64 { r.entries.len() }
+
+/// Returns `true` when no knobs are registered.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.is_empty(r: KnobRegistry) -> bool { r.entries.len() == 0u64 }
+
+/// Read-only slice view over all registered entries in insertion order.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.entries_view(r: KnobRegistry) -> [KnobEntry] { r.entries.view_of() }
+
+/// Registers (or replaces) a floating-point knob clamped to `[min, max]`.
+pub fn KnobRegistry.register_float(
+    mut r: KnobRegistry,
+    id: str,
+    label: str,
+    group: str,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) {
+    let (lo, hi) = sanitize_bounds_f32(min, max)
+    let st = sanitize_step_f32(step)
+    let clamped = clamp_f32(value, lo, hi)
+    upsert_knob(mut r, id, label, group, .Float { value: clamped, min: lo, max: hi, step: st })
+}
+
+/// Registers (or replaces) an integer knob clamped to `[min, max]`.
+pub fn KnobRegistry.register_int(
+    mut r: KnobRegistry,
+    id: str,
+    label: str,
+    group: str,
+    value: i64,
+    min: i64,
+    max: i64,
+) {
+    let (lo, hi) = sanitize_bounds_i64(min, max)
+    let clamped = clamp_i64(value, lo, hi)
+    upsert_knob(mut r, id, label, group, .Int { value: clamped, min: lo, max: hi })
+}
+
+/// Registers (or replaces) a boolean toggle knob.
+pub fn KnobRegistry.register_bool(
+    mut r: KnobRegistry,
+    id: str,
+    label: str,
+    group: str,
+    value: bool,
+) {
+    upsert_knob(mut r, id, label, group, .Bool { value })
+}
+
+/// Returns the current value of float knob `id`, or `.None` if missing or of another kind.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.get_float(r: KnobRegistry, id: str) -> Option<f32> {
+    let .Some(i) = find_knob(r, id) else { return .None }
+    match r.entries[i].kind {
+        .Float { value, .. } => .Some(value)
+        _ => .None
+    }
+}
+
+/// Returns the current value of int knob `id`, or `.None` if missing or of another kind.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.get_int(r: KnobRegistry, id: str) -> Option<i64> {
+    let .Some(i) = find_knob(r, id) else { return .None }
+    match r.entries[i].kind {
+        .Int { value, .. } => .Some(value)
+        _ => .None
+    }
+}
+
+/// Returns the current value of bool knob `id`, or `.None` if missing or of another kind.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.get_bool(r: KnobRegistry, id: str) -> Option<bool> {
+    let .Some(i) = find_knob(r, id) else { return .None }
+    match r.entries[i].kind {
+        .Bool { value } => .Some(value)
+        _ => .None
+    }
+}
+
+/// Sets float knob `id`, clamping finite values into `[min, max]`. Returns `false` if missing,
+/// wrong kind, or non-finite.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.set_float(mut r: KnobRegistry, id: str, value: f32) -> bool {
+    if !std.f32.is_finite(value) { return false }
+    let .Some(i) = find_knob(r, id) else { return false }
+    match r.entries[i].kind {
+        .Float { min, max, step, .. } => {
+            r.entries[i].kind = .Float { value: clamp_f32(value, min, max), min, max, step }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Sets int knob `id`, clamping into `[min, max]`. Returns `false` if missing or wrong kind.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.set_int(mut r: KnobRegistry, id: str, value: i64) -> bool {
+    let .Some(i) = find_knob(r, id) else { return false }
+    match r.entries[i].kind {
+        .Int { min, max, .. } => {
+            r.entries[i].kind = .Int { value: clamp_i64(value, min, max), min, max }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Sets bool knob `id`. Returns `false` if missing or wrong kind.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.set_bool(mut r: KnobRegistry, id: str, value: bool) -> bool {
+    let .Some(i) = find_knob(r, id) else { return false }
+    match r.entries[i].kind {
+        .Bool { .. } => {
+            r.entries[i].kind = .Bool { value }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Increments numeric knob `id` by one step (`step` for float, `1` for int), clamped to `max`.
+/// Returns `false` if missing or boolean.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.step_up(mut r: KnobRegistry, id: str) -> bool {
+    let .Some(i) = find_knob(r, id) else { return false }
+    match r.entries[i].kind {
+        .Float { value, min, max, step } => {
+            r.entries[i].kind = .Float { value: clamp_f32(value + step, min, max), min, max, step }
+            true
+        }
+        .Int { value, min, max } => {
+            let next = if value < max { value + 1i64 } else { max }
+            r.entries[i].kind = .Int { value: next, min, max }
+            true
+        }
+        .Bool { .. } => false
+    }
+}
+
+/// Decrements numeric knob `id` by one step (`step` for float, `1` for int), clamped to `min`.
+/// Returns `false` if missing or boolean.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.step_down(mut r: KnobRegistry, id: str) -> bool {
+    let .Some(i) = find_knob(r, id) else { return false }
+    match r.entries[i].kind {
+        .Float { value, min, max, step } => {
+            r.entries[i].kind = .Float { value: clamp_f32(value - step, min, max), min, max, step }
+            true
+        }
+        .Int { value, min, max } => {
+            let next = if value > min { value - 1i64 } else { min }
+            r.entries[i].kind = .Int { value: next, min, max }
+            true
+        }
+        .Bool { .. } => false
+    }
+}
+
+/// Flips boolean knob `id`. Returns `false` if missing or numeric.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.toggle(mut r: KnobRegistry, id: str) -> bool {
+    let .Some(i) = find_knob(r, id) else { return false }
+    match r.entries[i].kind {
+        .Bool { value } => {
+            r.entries[i].kind = .Bool { value: !value }
+            true
+        }
+        _ => false
+    }
+}
+
+/// Restores every registered knob to its initial default value.
+@budget(max_heap_allocs: 0)
+pub fn KnobRegistry.reset_all(mut r: KnobRegistry) {
+    for i in 0u64..r.entries.len() {
+        r.entries[i].kind = r.defaults[i]
+    }
+}
+
+priv fn format_knob_value(kind: KnobKind) -> str {
+    match kind {
+        .Float { value, .. } => fmt_fixed2(value)
+        .Int { value, .. } => {
+            let s = ""
+            std.text.push_i64(mut s, value)
+            s
+        }
+        .Bool { value } => if value { "ON" } else { "OFF" }
+    }
+}
+
+/// Renders a translucent overlay HUD panel for every registered knob with `-`/`+`/toggle controls.
+/// Uses `overlay: true, blocks_input: false` on the outer positioning wrapper so the host app
+/// stays interactive outside the panel card, and avoids reading viewport size directly.
+pub fn draw_knobs_panel<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    reg: KnobRegistry,
+    on_dec: |str| -> Msg,
+    on_inc: |str| -> Msg,
+    on_toggle: |str| -> Msg,
+    on_reset: Option<Msg>,
+) {
+    let wrap_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: false,
+        pad: ui.Insets.all(10.0),
+    })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(20u8, 22u8, 27u8, 0.92)),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(72u8, 79u8, 92u8, 0.85)),
+        radius: 10.0,
+        pad: ui.Insets.all(10.0),
+        overlay: true,
+        blocks_input: true,
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(235u8, 238u8, 244u8, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+    })
+    let group_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(138u8, 148u8, 166u8, 1.0)),
+        font: ui.Font.sized(10.0, ui.FACE_MEDIUM),
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(214u8, 220u8, 230u8, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(180u8, 210u8, 255u8, 1.0)),
+        font: ui.Font.aligned(11.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Right),
+    })
+    let btn_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(46u8, 51u8, 61u8, 1.0)),
+        hover_bg: .Some(ui.Color.srgb(64u8, 71u8, 84u8, 1.0)),
+        pressed_bg: .Some(ui.Color.srgb(82u8, 90u8, 108u8, 1.0)),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(82u8, 90u8, 106u8, 0.9)),
+        color: .Some(ui.Color.srgb(235u8, 238u8, 244u8, 1.0)),
+        radius: 5.0,
+        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center),
+    })
+    let active_btn_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(52u8, 120u8, 216u8, 1.0)),
+        hover_bg: .Some(ui.Color.srgb(68u8, 136u8, 232u8, 1.0)),
+        pressed_bg: .Some(ui.Color.srgb(40u8, 100u8, 190u8, 1.0)),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(96u8, 160u8, 245u8, 0.9)),
+        color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0)),
+        radius: 5.0,
+        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, ui.TextAlign.Center),
+    })
+
+    v.col("devtools_knobs_wrap", ui.Box { style: wrap_st, w: .Fill, h: .Fill, align: ui.Align.Start, justify: ui.Justify.Start }) { mut v =>
+        v.col("devtools_knobs_panel", ui.Box { style: panel_st, w: .Fixed(268.0), h: .Hug, gap: 6.0 }) { mut v =>
+            v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: ui.Align.Center, justify: ui.Justify.SpaceBetween }) { mut v =>
+                v.text("title", "Knobs", title_st)
+                match on_reset {
+                    .Some(reset_msg) => {
+                        v.button_box("reset", "Reset", .Fixed(56.0), .Fixed(22.0), btn_st, reset_msg.clone())
+                    }
+                    .None => ()
+                }
+            }
+            if reg.is_empty() {
+                v.text("empty", "No knobs registered", group_st)
+            } else {
+                let last_group = ""
+                for i in 0u64..reg.entries.len() {
+                    let entry = reg.entries[i]
+                    if entry.group.len() > 0u64 && (i == 0u64 || entry.group != last_group) {
+                        last_group = entry.group.clone()
+                        v.text_box("grp_${entry.id}", entry.group, .Fill, .Hug, group_st)
+                    }
+                    let row_id = entry.id.clone()
+                    v.row(row_id, ui.Box { w: .Fill, h: .Fixed(26.0), gap: 6.0, align: ui.Align.Center }) { mut v =>
+                        v.text_box("lbl", entry.label, .Fill, .Hug, label_st)
+                        match entry.kind {
+                            .Bool { value } => {
+                                let st = if value { active_btn_st } else { btn_st }
+                                let txt = if value { "ON" } else { "OFF" }
+                                v.button_box("tog", txt, .Fixed(52.0), .Fixed(24.0), st, on_toggle(entry.id))
+                            }
+                            _ => {
+                                v.text_box("val", format_knob_value(entry.kind), .Fixed(52.0), .Hug, val_st)
+                                v.button_box("dec", "-", .Fixed(24.0), .Fixed(24.0), btn_st, on_dec(entry.id))
+                                v.button_box("inc", "+", .Fixed(24.0), .Fixed(24.0), btn_st, on_inc(entry.id))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

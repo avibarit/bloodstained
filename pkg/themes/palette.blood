@@ -1,0 +1,237 @@
+namespace bloodstained_themes
+
+/// Converts a packed `0xRRGGBB` sRGB color literal into `ui.Color` (linear sRGB, opaque alpha).
+@budget(max_heap_allocs: 0)
+pub fn rgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+/// Converts a packed `0xRRGGBBAA` sRGB color literal into `ui.Color` (linear sRGB, straight alpha).
+@budget(max_heap_allocs: 0)
+pub fn rgba(hex: u32) -> ui.Color {
+    let a: f32 = (hex & 0xFFu32).to_f32() / 255.0
+    ui.Color.from_rgb(hex >> 8, a)
+}
+
+/// Returns `c` with its alpha channel replaced by `a`, preserving linear RGB channels.
+@budget(max_heap_allocs: 0)
+pub fn with_alpha(c: ui.Color, a: f32) -> ui.Color {
+    ui.Color.with_alpha(c, a)
+}
+
+/// Supported built-in Bloodstained visual themes.
+@derive(Copy, Eq, Hash, Show)
+pub enum ThemeKind {
+    OpenCodeDark
+    OpenCodeLight
+    WarmPaper
+    StudyLamp
+}
+
+/// Human-readable display label for a `ThemeKind`.
+@budget(max_heap_allocs: 0)
+pub fn ThemeKind.label(k: ThemeKind) -> str {
+    match k {
+        .OpenCodeDark => "OpenCode Dark",
+        .OpenCodeLight => "OpenCode Light",
+        .WarmPaper => "Warm Paper",
+        .StudyLamp => "Study Lamp",
+    }
+}
+
+/// Whether `k` is a dark-background theme.
+@budget(max_heap_allocs: 0)
+pub fn ThemeKind.is_dark(k: ThemeKind) -> bool {
+    match k {
+        .OpenCodeDark | .StudyLamp => true,
+        .OpenCodeLight | .WarmPaper => false,
+    }
+}
+
+/// Cycles to the next theme in canonical order.
+@budget(max_heap_allocs: 0)
+pub fn ThemeKind.next(k: ThemeKind) -> ThemeKind {
+    match k {
+        .OpenCodeDark => .OpenCodeLight,
+        .OpenCodeLight => .WarmPaper,
+        .WarmPaper => .StudyLamp,
+        .StudyLamp => .OpenCodeDark,
+    }
+}
+
+/// Semantic color palette resolved in linear sRGB `ui.Color` values.
+@derive(Copy, Eq)
+pub struct Palette {
+    pub canvas: ui.Color
+    pub surface: ui.Color
+    pub rail: ui.Color
+    pub elevated: ui.Color
+    pub ribbon_tab: ui.Color
+    pub ribbon_band: ui.Color
+    pub rule: ui.Color
+    pub rule_subtle: ui.Color
+    pub ink: ui.Color
+    pub ink_muted: ui.Color
+    pub accent: ui.Color
+    pub accent_tint: ui.Color
+    pub accent_text: ui.Color
+    pub amber: ui.Color
+    pub amber_tint: ui.Color
+    pub crimson: ui.Color
+    pub crimson_tint: ui.Color
+    pub blue: ui.Color
+    pub blue_tint: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub rim_top: ui.Color
+    pub rim_bottom: ui.Color
+    pub ribbon_press: ui.Color
+    pub row_sel: ui.Color
+    pub row_alt: ui.Color
+    pub scrim: ui.Color
+    pub board_frame: ui.Color
+    pub coord_ink: ui.Color
+    pub btn_quiet: ui.Color
+    pub is_dark: bool
+}
+
+/// Resolves the semantic `Palette` for `kind`.
+/// `WarmPaper` and `StudyLamp` provide scholarly editorial light/dark palettes;
+/// `OpenCodeDark` and `OpenCodeLight` reference Anomaly's `themes/opencode` tokens.
+@budget(max_heap_allocs: 0)
+pub fn palette(kind: ThemeKind) -> Palette {
+    match kind {
+        .OpenCodeDark => Palette {
+            canvas: rgb(0x121212u32),
+            surface: rgb(0x1C1C1Cu32),
+            rail: rgb(0x191919u32),
+            elevated: rgb(0x232323u32),
+            ribbon_tab: rgb(0x161616u32),
+            ribbon_band: rgb(0x1C1C1Cu32),
+            rule: rgb(0x4D4C4Au32),
+            rule_subtle: rgb(0x282828u32),
+            ink: rgb(0xEDEDEDu32),
+            ink_muted: rgb(0xA0A0A0u32),
+            accent: rgb(0x1456F7u32),
+            accent_tint: rgba(0x022FA644u32),
+            accent_text: rgb(0xFFFFFFu32),
+            amber: rgb(0xFFB224u32),
+            amber_tint: rgba(0x4E410B88u32),
+            crimson: rgb(0xE5484Du32),
+            crimson_tint: rgba(0x1F0603CCu32),
+            blue: rgb(0xC0D4FBu32),
+            blue_tint: rgba(0x022FA644u32),
+            hover: rgba(0xFFFFFF0Du32),
+            press: rgb(0x282727u32),
+            scrim: rgba(0x06070A88u32),
+            board_frame: rgb(0x202020u32),
+            btn_quiet: rgb(0x232323u32),
+            rim_top: rgba(0xFFFFFF1Cu32),
+            rim_bottom: rgba(0xFFFFFF0Au32),
+            ribbon_press: rgba(0xFFFFFF1Cu32),
+            row_sel: rgba(0x6E9FFF29u32),
+            row_alt: rgb(0x191B21u32),
+            coord_ink: rgb(0x9AA1B1u32),
+            is_dark: true,
+        },
+        .OpenCodeLight => Palette {
+            canvas: rgb(0xF8F8F8u32),
+            surface: rgb(0xFFFFFFu32),
+            rail: rgb(0xEDEDEDu32),
+            elevated: rgb(0xF3F3F3u32),
+            ribbon_tab: rgb(0xEDEDEDu32),
+            ribbon_band: rgb(0xF8F8F8u32),
+            rule: rgb(0xC1C0C0u32),
+            rule_subtle: rgb(0xDBDBDBu32),
+            ink: rgb(0x171717u32),
+            ink_muted: rgb(0x6F6F6Fu32),
+            accent: rgb(0x054DFDu32),
+            accent_tint: rgb(0xD2E1FDu32),
+            accent_text: rgb(0xFFFFFFu32),
+            amber: rgb(0xAD5700u32),
+            amber_tint: rgba(0xFCE05A44u32),
+            crimson: rgb(0xDC3E42u32),
+            crimson_tint: rgb(0xFFF2F0u32),
+            blue: rgb(0x0445E6u32),
+            blue_tint: rgb(0xD2E1FDu32),
+            hover: rgba(0x0000000Au32),
+            press: rgb(0xE2E2E2u32),
+            scrim: rgba(0x10131A66u32),
+            board_frame: rgb(0xEBEBEBu32),
+            btn_quiet: rgb(0xF3F3F3u32),
+            rim_top: rgba(0x181A1F14u32),
+            rim_bottom: rgba(0x181A1F22u32),
+            ribbon_press: rgba(0x181A1F18u32),
+            row_sel: rgba(0x2F66D01Au32),
+            row_alt: rgb(0xF7F8FAu32),
+            coord_ink: rgb(0x6B7280u32),
+            is_dark: false,
+        },
+        .WarmPaper => Palette {
+            canvas: rgb(0xF6F4EFu32),
+            surface: rgb(0xFFFFFFu32),
+            rail: rgb(0xEEEAE2u32),
+            elevated: rgb(0xF9F7F3u32),
+            ribbon_tab: rgb(0xEEEAE2u32),
+            ribbon_band: rgb(0xF5F1E8u32),
+            rule: rgb(0xDDD6C8u32),
+            rule_subtle: rgba(0xDDD6C899u32),
+            ink: rgb(0x1E1D1Bu32),
+            ink_muted: rgb(0x645E55u32),
+            accent: rgb(0x1F5E43u32),
+            accent_tint: rgba(0x1F5E431Cu32),
+            accent_text: rgb(0xFFFFFFu32),
+            amber: rgb(0xB87A1Eu32),
+            amber_tint: rgba(0xB87A1E1Fu32),
+            crimson: rgb(0xB83A2Du32),
+            crimson_tint: rgba(0xB83A2D1Au32),
+            blue: rgb(0x2D5F8Au32),
+            blue_tint: rgba(0x2D5F8A1Cu32),
+            hover: rgba(0x1E1D1B0Du32),
+            press: rgba(0x1E1D1B14u32),
+            scrim: rgba(0x100E0C6Eu32),
+            board_frame: rgb(0xE8E1D3u32),
+            btn_quiet: rgb(0xEAE4D8u32),
+            rim_top: rgba(0x1E1D1B14u32),
+            rim_bottom: rgba(0x1E1D1B22u32),
+            ribbon_press: rgba(0x1E1D1B18u32),
+            row_sel: rgb(0xDFECE5u32),
+            row_alt: rgb(0xFAF8F3u32),
+            coord_ink: rgb(0x6C6559u32),
+            is_dark: false,
+        },
+        .StudyLamp => Palette {
+            canvas: rgb(0x141311u32),
+            surface: rgb(0x1D1B18u32),
+            rail: rgb(0x181614u32),
+            elevated: rgb(0x25221Eu32),
+            ribbon_tab: rgb(0x181614u32),
+            ribbon_band: rgb(0x24211Eu32),
+            rule: rgb(0x322E28u32),
+            rule_subtle: rgba(0x322E2899u32),
+            ink: rgb(0xECE6DAu32),
+            ink_muted: rgb(0x9C9488u32),
+            accent: rgb(0x43A377u32),
+            accent_tint: rgba(0x43A3772Eu32),
+            accent_text: rgb(0x0E1512u32),
+            amber: rgb(0xDDA142u32),
+            amber_tint: rgba(0xDDA1422Eu32),
+            crimson: rgb(0xE05E50u32),
+            crimson_tint: rgba(0xE05E502Bu32),
+            blue: rgb(0x6BA3D6u32),
+            blue_tint: rgba(0x6BA3D62Bu32),
+            hover: rgba(0xFFFFFF10u32),
+            press: rgba(0xFFFFFF18u32),
+            scrim: rgba(0x100E0C6Eu32),
+            board_frame: rgb(0x25221Du32),
+            btn_quiet: rgb(0x2B2824u32),
+            rim_top: rgba(0xFFFFFF1Cu32),
+            rim_bottom: rgba(0xFFFFFF0Au32),
+            ribbon_press: rgba(0xFFFFFF1Cu32),
+            row_sel: rgb(0x23382Eu32),
+            row_alt: rgb(0x25221Eu32),
+            coord_ink: rgb(0xAEA698u32),
+            is_dark: true,
+        },
+    }
+}

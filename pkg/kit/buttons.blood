@@ -1,0 +1,423 @@
+namespace bloodstained_kit
+
+/// Semantic visual variant for callout banner cards.
+@derive(Copy, Eq, Hash, Show)
+pub enum CalloutKind {
+    Info
+    Accent
+    Amber
+    Crimson
+}
+
+priv fn btn_fg_color(pal: bloodstained_themes.Palette, kind: bloodstained_themes.BtnKind) -> ui.Color {
+    match kind {
+        .Primary => pal.accent_text,
+        .Secondary => pal.ink,
+        .Quiet => pal.ink,
+        .Amber => pal.amber,
+        .Danger => pal.crimson,
+        .Ghost => pal.ink_muted,
+    }
+}
+
+/// Rune-style themed button using `bloodstained_themes.BtnKind`, squircle corners,
+/// hover/pressed fills, primary elevation shadow, and `v.on_click(msg)`.
+pub fn draw_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: bloodstained_themes.BtnKind,
+    pal: bloodstained_themes.Palette,
+    move msg: Msg,
+) {
+    let st = v.style(bloodstained_themes.btn_style(pal, kind))
+    let txt_st = v.style(ui.Style {
+        color: .Some(btn_fg_color(pal, kind)),
+        font: bloodstained_themes.font_for(if kind is .Primary || kind is .Amber || kind is .Danger { .SmBold } else { .SmMed }),
+        ..ui.Style.plain()
+    })
+    let b = ui.Box {
+        w: .Hug,
+        h: .Hug,
+        gap: 6.0,
+        align: .Center,
+        justify: .Center,
+        style: st,
+    }
+    v.row(key, b, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, txt_st)
+    })
+}
+
+/// Rune-style themed button with a crisp leading SVG canvas icon and optional label.
+pub fn draw_icon_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: SvgIcon,
+    label: str,
+    kind: bloodstained_themes.BtnKind,
+    pal: bloodstained_themes.Palette,
+    icon_px: f32,
+    move msg: Msg,
+) {
+    let fg = btn_fg_color(pal, kind)
+    let raw_style = bloodstained_themes.btn_style(pal, kind)
+    let pad = if label.is_empty() { ui.Insets.all(6.0) } else { raw_style.pad }
+    let st = v.style(ui.Style { pad, ..raw_style })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: bloodstained_themes.font_for(if kind is .Primary || kind is .Amber || kind is .Danger { .SmBold } else { .SmMed }),
+        ..ui.Style.plain()
+    })
+    let b = ui.Box {
+        w: .Hug,
+        h: .Hug,
+        gap: 5.5,
+        align: .Center,
+        justify: .Center,
+        style: st,
+    }
+    let ic_sz = if icon_px > 0.0 { icon_px } else { 14.0 }
+    v.row(key, b, |mut v| {
+        v.on_click(move msg)
+        draw_svg_icon_canvas(mut v, "icon", icon, ic_sz, fg)
+        if !label.is_empty() {
+            v.text("label", label, txt_st)
+        }
+    })
+}
+
+/// Rounded pill badge (`R_PILL`, `Xxs` / `TY_2XS`).
+pub fn draw_pill<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    bg: ui.Color,
+    fg: ui.Color,
+    border: ui.Color,
+) {
+    let raw = bloodstained_themes.pill_style(bg, fg, border)
+    let pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.5, 2.5),
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        font: bloodstained_themes.font_for(.Xxs),
+        ..raw
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: bloodstained_themes.font_for(.Xxs),
+        ..ui.Style.plain()
+    })
+    let b = ui.Box {
+        w: .Hug,
+        h: .Hug,
+        align: .Center,
+        justify: .Center,
+        style: pill_st,
+    }
+    v.row(key, b, |mut v| {
+        v.text("label", label, txt_st)
+    })
+}
+
+/// Keyboard shortcut keycap badge (`⌘K`, `Esc`, etc.).
+pub fn draw_keycap<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let cap_st = v.style(bloodstained_themes.keycap_style(pal))
+    let txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let b = ui.Box {
+        w: .Hug,
+        h: .Hug,
+        align: .Center,
+        justify: .Center,
+        style: cap_st,
+    }
+    v.row(key, b, |mut v| {
+        v.text("cap", label, txt_st)
+    })
+}
+
+/// Semantic banner card with a colored accent rule, title, and body copy.
+pub fn draw_callout<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    kind: CalloutKind,
+    title: str,
+    body: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let (bg, fg, bd) = match kind {
+        .Info => (pal.blue_tint, pal.blue, bloodstained_themes.with_alpha(pal.blue, 0.35)),
+        .Accent => (pal.accent_tint, pal.accent, bloodstained_themes.with_alpha(pal.accent, 0.35)),
+        .Amber => (pal.amber_tint, pal.amber, bloodstained_themes.with_alpha(pal.amber, 0.38)),
+        .Crimson => (pal.crimson_tint, pal.crimson, bloodstained_themes.with_alpha(pal.crimson, 0.38)),
+    }
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 10.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(bg),
+        border: .Some(bd),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let bar_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(fg),
+        ..ui.Style.plain()
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let outer = ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: 10.0,
+        align: .Start,
+        style: card_st,
+    }
+    v.row(key, outer, |mut v| {
+        v.rect("stripe", ui.Box.fixed(3.0, 28.0).with_style(bar_st))
+        v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+            if !title.is_empty() {
+                v.text("title", title, title_st)
+            }
+            if !body.is_empty() {
+                v.text("body", body, body_st)
+            }
+        })
+    })
+}
+
+/// Action button tailored for clipboard copy feedback (`copied == true` shows a check mark).
+pub fn draw_copy_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    copied: bool,
+    pal: bloodstained_themes.Palette,
+    move msg: Msg,
+) {
+    let fg = if copied { pal.accent } else { pal.ink_muted }
+    let bg = if copied { pal.accent_tint } else { pal.btn_quiet }
+    let bd = if copied { bloodstained_themes.with_alpha(pal.accent, 0.35) } else { pal.rule }
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 4.5),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(bg),
+        hover_bg: .Some(if copied { pal.accent_tint } else { pal.hover }),
+        pressed_bg: .Some(pal.press),
+        border: .Some(bd),
+        color: .Some(fg),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let text_out = if copied { "Copied" } else if label.is_empty() { "Copy" } else { label }
+    let b = ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center, justify: .Center, style: st }
+    v.row(key, b, |mut v| {
+        v.on_click(move msg)
+        if copied {
+            draw_svg_icon_canvas(mut v, "icon", ICON_CHECK, 12.0, fg)
+        }
+        v.text("label", text_out, txt_st)
+    })
+}
+
+/// Inline accent-colored clickable hyperlink button.
+pub fn draw_link<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    pal: bloodstained_themes.Palette,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(2.0, 1.0),
+        radius: bloodstained_themes.R_XS,
+        hover_bg: .Some(pal.accent_tint),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.accent, 0.24)),
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, txt_st)
+    })
+}
+
+/// Smooth fractional progress bar.
+/// `ratio` is clamped to `[0.0, 1.0]`.
+pub fn draw_progress_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    ratio: f32,
+    width_px: f32,
+    height_px: f32,
+    fill_col: ui.Color,
+    pal: bloodstained_themes.Palette,
+) {
+    let r: f32 = std.f32.clamp(if std.f32.is_finite(ratio) { ratio } else { 0.0 }, 0.0, 1.0)
+    let h: f32 = if height_px > 0.0 { height_px } else { 8.0 }
+    let w: f32 = if width_px > 0.0 { width_px } else { 180.0 }
+    let rad: f32 = h * 0.5
+    let track_st = v.style(ui.Style {
+        radius: rad,
+        corners: ui.CornerShape.Capsule,
+        border_w: 0.5,
+        bg: .Some(pal.btn_quiet),
+        border: .Some(pal.rule),
+        clip_children: true,
+        ..ui.Style.plain()
+    })
+    let fill_st = v.style(ui.Style {
+        radius: rad,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(fill_col),
+        ..ui.Style.plain()
+    })
+    let fill_w: f32 = w * r
+    v.row(key, ui.Box.fixed(w, h).with_align(.Center).with_style(track_st), |mut v| {
+        if fill_w > 0.5 {
+            v.rect("fill", ui.Box.fixed(fill_w, h).with_style(fill_st))
+        }
+    })
+}
+
+/// Subtle horizontal hairline divider spanning the parent width.
+pub fn draw_divider<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// One option inside a `draw_segmented_control` pill group.
+pub struct SegmentOption<Msg> {
+    pub key: str,
+    pub label: str,
+    pub active: bool,
+    pub on_select: Msg,
+}
+
+/// Connected rounded pill segmented control (`pal.rail` track with `pal.rule` border)
+/// and an elevated active segment (`pal.surface` with subtle border and shadow).
+pub fn draw_segmented_control<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    options: [SegmentOption<Msg>],
+    pal: bloodstained_themes.Palette,
+) {
+    if options.is_empty() {
+        return
+    }
+    let track_st = v.style(ui.Style {
+        pad: ui.Insets.all(2.5),
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        border_w: 1.0,
+        bg: .Some(pal.rail),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let active_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(11.0, 5.0),
+            radius: bloodstained_themes.R_PILL,
+            corners: ui.CornerShape.Capsule,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            hover_bg: .Some(pal.surface),
+            pressed_bg: .Some(pal.elevated),
+            border: .Some(pal.rule),
+            color: .Some(pal.ink),
+            font: bloodstained_themes.font_for(.XsBold),
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    ))
+    let idle_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 5.0),
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        border_w: 0.0,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        color: .Some(pal.ink_muted),
+        hover_color: .Some(pal.ink),
+        pressed_color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+    let active_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let idle_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.XsMed),
+        ..ui.Style.plain()
+    })
+
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, justify: .Center, style: track_st }, |mut v| {
+        for i in 0u64..options.len() {
+            let opt = options[i].clone()
+            let seg_st = if opt.active { active_st } else { idle_st }
+            let txt_st = if opt.active { active_txt_st } else { idle_txt_st }
+            let b = ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: seg_st }
+            let msg = opt.on_select
+            if !opt.key.is_empty() {
+                v.row(opt.key, b, |mut v| {
+                    v.on_click(move msg)
+                    v.text("label", opt.label, txt_st)
+                })
+            } else {
+                v.row_ix(i, b, |mut v| {
+                    v.on_click(move msg)
+                    v.text("label", opt.label, txt_st)
+                })
+            }
+        }
+    })
+}

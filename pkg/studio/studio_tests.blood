@@ -1,0 +1,283 @@
+namespace bloodstained_studio
+
+@derive(Copy, Eq, Show)
+enum StudioTestMsg {
+    Noop
+}
+
+struct StudioTestState {
+    pub dummy: u32,
+}
+
+priv fn draw_md_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let doc = "# Studio Guide\n\nWelcome to **Bloodstained** with *italic*, `inline_code()`, and [docs](https://example.com).\n\n> A pure-Blood UI framework with zero C FFI.\n\n- First bullet\n- Second bullet\n- [x] Ship studio widgets\n\n1. Ordered one\n2. Ordered two\n\n---\n\n```blood\nfn hello() -> u64 {\n    42u64\n}\n```\n\n| Widget | Status |\n| --- | --- |\n| Markdown | Ready |\n| Charts | Ready |\n"
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_markdown(mut v, "md", doc, pal)
+    })
+}
+
+priv fn draw_code_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let src = "fn compute(x: u64) -> u64 {\n    // hidden body start\n    let doubled = x * 2u64\n    doubled + 1u64\n}\n\nfn main() {\n    let res = compute(20u64)\n}\n"
+    let ed = bloodstained_edit.RichEditor.from_text(src)
+    ed.add_fold(1u64, 3u64, true)
+    ed.add_caret(10u64)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_code_editor(mut v, "ed", ed, "blood", pal)
+    })
+}
+
+priv fn draw_diff_unified_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let old_txt = "line one\nold middle\nline three\n"
+    let new_txt = "line one\nnew middle\nextra added\nline three\n"
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_diff_viewer(mut v, "diff_u", old_txt, new_txt, .Unified, pal)
+    })
+}
+
+priv fn draw_diff_split_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let old_txt = "alpha\nbeta\ngamma\n"
+    let new_txt = "alpha\nBETA\ndelta\ngamma\n"
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_diff_viewer(mut v, "diff_s", old_txt, new_txt, .Split, pal)
+    })
+}
+
+priv fn draw_bar_chart_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    let v1: Vec<f32> = [12.0, 28.0, 19.0, 42.0]
+    let v2: Vec<f32> = [8.0, 20.0, 31.0, 25.0]
+    let series: Vec<ChartSeries> = Vec.new<ChartSeries>()
+    series.push(ChartSeries.new("Passed", move v1, pal.accent))
+    series.push(ChartSeries.new("Queued", move v2, pal.amber))
+    let cats: [str; 4] = ["Q1", "Q2", "Q3", "Q4"]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_bar_chart(mut v, "bars", series.view_of(), cats, 420.0, 200.0, pal)
+    })
+}
+
+priv fn draw_line_chart_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let v1: Vec<f32> = [5.0, 15.0, 11.0, 26.0, 34.0]
+    let v2: Vec<f32> = [3.0, 9.0, 18.0, 14.0, 22.0]
+    let series: Vec<ChartSeries> = Vec.new<ChartSeries>()
+    series.push(ChartSeries.new("Latency p50", move v1, pal.blue))
+    series.push(ChartSeries.new("Latency p95", move v2, pal.crimson))
+    let cats: [str; 5] = ["Mon", "Tue", "Wed", "Thu", "Fri"]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_line_chart(mut v, "lines", series.view_of(), cats, 420.0, 200.0, pal)
+    })
+}
+
+priv fn draw_ansi_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let lines: [str; 4] = [
+        "\x1b[1;32m[OK]\x1b[0m Build finished in 0.42s",
+        "\x1b[33m[WARN]\x1b[0m Cache miss on key \x1b[38;5;39mstudio:v1\x1b[0m",
+        "\x1b[38;2;240;106;106m[ERR]\x1b[0m Timeout connecting",
+        "\x1b[2mcontinued dim line\x1b[0m plain",
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_ansi_log(mut v, "ansi", lines, pal)
+    })
+}
+
+priv fn draw_mermaid_valid_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let diag = "flowchart LR\n  A[Source] --> B[Parser]\n  B --> C[Scene]\n  C --> D[Canvas]\n"
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_mermaid_card(mut v, "mm_ok", "Render Pipeline", diag, pal)
+    })
+}
+
+priv fn draw_mermaid_error_fixture(app: StudioTestState, mut v: ui.View<StudioTestMsg>) {
+    let _ = app.dummy
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let diag = "not_a_mermaid_diagram\n  A ??? B\n"
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }, |mut v| {
+        draw_mermaid_card(mut v, "mm_err", "Broken Diagram", diag, pal)
+    })
+}
+
+test "markdown parser and draw_markdown render headings, quotes, lists, rules, code, and tables headlessly" {
+    let sample = "# Title\n\nHello **world** `code`\n\n> Quoted line\n\n- Alpha\n- Beta\n\n---\n\n```rust\nlet x = 1;\n```\n"
+    let blocks = parse_markdown(sample)
+    assert blocks.len() >= 6u64
+
+    let found_heading = false
+    let found_quote = false
+    let found_list = false
+    let found_rule = false
+    let found_code = false
+    for b in blocks {
+        match b {
+            .Heading { level, .. } => {
+                assert level == 1u64
+                found_heading = true
+            },
+            .Quote { .. } => { found_quote = true },
+            .ListItem { .. } => { found_list = true },
+            .Rule => { found_rule = true },
+            .CodeBlock { language, .. } => {
+                assert language == "rust"
+                found_code = true
+            },
+            _ => {},
+        }
+    }
+    assert found_heading
+    assert found_quote
+    assert found_list
+    assert found_rule
+    assert found_code
+
+    let scene = ui.Scene.new<StudioTestMsg>(800.0, 900.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(StudioTestState { dummy: 0u32 }, mut shell, text, draw_md_fixture)
+    assert shell.presented == 1u64
+    assert shell.quads > 5u64
+    assert shell.runs > 8u64
+}
+
+test "code editor renders syntax tokens, gutter, folds, and caret highlight headlessly" {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    assert syntax_tone_color(.Keyword, pal) != syntax_tone_color(.Comment, pal)
+    let (ln, col) = byte_offset_to_line_col("abc\ndefg\nhi", 6u64)
+    assert ln == 1u64
+    assert col == 2u64
+
+    let ed = bloodstained_edit.RichEditor.from_text("a\nb\nc\nd\n")
+    ed.add_fold(1u64, 2u64, true)
+    let (g1, hidden1) = fold_glyph_for_line(ed.display, 1u64)
+    assert g1 == "▸"
+    assert hidden1 == 1u64
+    let (g0, _) = fold_glyph_for_line(ed.display, 0u64)
+    assert g0 == ""
+
+    let scene = ui.Scene.new<StudioTestMsg>(800.0, 600.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(StudioTestState { dummy: 0u32 }, mut shell, text, draw_code_fixture)
+    assert shell.presented == 1u64
+    assert shell.quads > 5u64
+    assert shell.runs > 10u64
+}
+
+test "diff viewer computes diffs and renders both Unified and Split modes headlessly" {
+    let model = compute_diff_model("a\nb\nc\n", "a\nB\nc\nd\n")
+    assert model.added == 2u64
+    assert model.removed == 1u64
+    assert model.equal == 2u64
+
+    let pairs = build_split_pairs(model.rows.view_of())
+    assert pairs.len() == 4u64
+
+    let scene_u = ui.Scene.new<StudioTestMsg>(800.0, 500.0)
+    let shell_u = ui.FakeShell {}
+    let text_u = ui.OutlineText {}
+    let _ = scene_u.step_with(StudioTestState { dummy: 0u32 }, mut shell_u, text_u, draw_diff_unified_fixture)
+    assert shell_u.presented == 1u64
+    assert shell_u.quads > 6u64
+    assert shell_u.runs > 8u64
+
+    let scene_s = ui.Scene.new<StudioTestMsg>(900.0, 500.0)
+    let shell_s = ui.FakeShell {}
+    let text_s = ui.OutlineText {}
+    let _ = scene_s.step_with(StudioTestState { dummy: 0u32 }, mut shell_s, text_s, draw_diff_split_fixture)
+    assert shell_s.presented == 1u64
+    assert shell_s.quads > 6u64
+    assert shell_s.runs > 10u64
+}
+
+test "bar and line charts paint gridlines, geometry, dots, and legend pills headlessly" {
+    let scene_b = ui.Scene.new<StudioTestMsg>(640.0, 400.0)
+    let shell_b = ui.FakeShell {}
+    let text_b = ui.OutlineText {}
+    let _ = scene_b.step_with(StudioTestState { dummy: 0u32 }, mut shell_b, text_b, draw_bar_chart_fixture)
+    assert shell_b.presented == 1u64
+    assert shell_b.strokes >= 6u64
+    assert shell_b.runs >= 6u64
+
+    let scene_l = ui.Scene.new<StudioTestMsg>(640.0, 400.0)
+    let shell_l = ui.FakeShell {}
+    let text_l = ui.OutlineText {}
+    let _ = scene_l.step_with(StudioTestState { dummy: 0u32 }, mut shell_l, text_l, draw_line_chart_fixture)
+    assert shell_l.presented == 1u64
+    assert shell_l.strokes >= 10u64
+    assert shell_l.runs >= 7u64
+}
+
+test "ansi log decodes SGR 16/256/truecolor sequences, strips OSC controls, and renders headlessly" {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let segs = parse_ansi_line("\x1b[1;31mERR\x1b[0m \x1b]0;title\x07\x1b[38;2;10;20;30mRGB\x1b[0m", pal)
+    assert segs.len() >= 3u64
+    assert segs[0u64].text == "ERR"
+    assert segs[0u64].state.bold
+    assert segs[0u64].state.fg is .Some(_)
+
+    let found_rgb = false
+    for s in segs {
+        if s.text == "RGB" {
+            found_rgb = true
+            assert s.state.fg is .Some(_)
+        }
+    }
+    assert found_rgb
+
+    let scene = ui.Scene.new<StudioTestMsg>(720.0, 400.0)
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(StudioTestState { dummy: 0u32 }, mut shell, text, draw_ansi_fixture)
+    assert shell.presented == 1u64
+    assert shell.quads > 3u64
+    assert shell.runs > 8u64
+}
+
+test "mermaid card exports SVG, rasterizes RGBA8 surface, renders valid canvas, and shows error callout on invalid input" {
+    let valid_svg = render_mermaid_svg("flowchart TD\n  A[Start] --> B[End]\n")
+    assert valid_svg is .Some(_)
+    let bad_svg = render_mermaid_svg("invalid_header\n  x -> y\n")
+    assert bad_svg is .None
+
+    if valid_svg is .Some(doc) {
+        let surf = try {
+            rasterize_mermaid_svg(doc, 160u64, 120u64)?
+        } catch {
+            e => {
+                assert false
+                return
+            }
+        }
+        assert surf.width == 160u64
+        assert surf.height == 120u64
+        assert surf.pixels.len() == 160u64 * 120u64 * 4u64
+    }
+
+    let scene_ok = ui.Scene.new<StudioTestMsg>(800.0, 500.0)
+    let shell_ok = ui.FakeShell {}
+    let text_ok = ui.OutlineText {}
+    let _ = scene_ok.step_with(StudioTestState { dummy: 0u32 }, mut shell_ok, text_ok, draw_mermaid_valid_fixture)
+    assert shell_ok.presented == 1u64
+    assert shell_ok.strokes > 0u64
+    assert shell_ok.runs >= 4u64
+
+    let scene_err = ui.Scene.new<StudioTestMsg>(800.0, 400.0)
+    let shell_err = ui.FakeShell {}
+    let text_err = ui.OutlineText {}
+    let _ = scene_err.step_with(StudioTestState { dummy: 0u32 }, mut shell_err, text_err, draw_mermaid_error_fixture)
+    assert shell_err.presented == 1u64
+    assert shell_err.quads > 2u64
+    assert shell_err.runs >= 2u64
+}

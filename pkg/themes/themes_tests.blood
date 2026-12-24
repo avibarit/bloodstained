@@ -1,0 +1,300 @@
+namespace bloodstained_themes
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    let d: f32 = if a > b { a - b } else { b - a }
+    d <= eps
+}
+
+test "rgb and rgba decode hex literals and with_alpha preserves rgb" {
+    let black = rgb(0x000000u32)
+    assert black.r == 0.0 && black.g == 0.0 && black.b == 0.0 && black.a == 1.0
+
+    let white = rgb(0xFFFFFFu32)
+    assert white.r == 1.0 && white.g == 1.0 && white.b == 1.0 && white.a == 1.0
+
+    let half_red = rgba(0xFF000080u32)
+    assert approx(half_red.r, 1.0, 0.0001)
+    assert half_red.g == 0.0
+    assert half_red.b == 0.0
+    assert approx(half_red.a, 128.0 / 255.0, 0.0001)
+
+    let changed = with_alpha(rgb(0x1F5E43u32), 0.25)
+    let orig = rgb(0x1F5E43u32)
+    assert changed.r == orig.r && changed.g == orig.g && changed.b == orig.b
+    assert changed.a == 0.25
+}
+
+test "ThemeKind metadata and cycle order" {
+    assert ThemeKind.OpenCodeDark.is_dark()
+    assert !ThemeKind.OpenCodeLight.is_dark()
+    assert !ThemeKind.WarmPaper.is_dark()
+    assert ThemeKind.StudyLamp.is_dark()
+
+    assert ThemeKind.WarmPaper.label() == "Warm Paper"
+    assert ThemeKind.StudyLamp.label() == "Study Lamp"
+    assert ThemeKind.OpenCodeDark.label() == "OpenCode Dark"
+    assert ThemeKind.OpenCodeLight.label() == "OpenCode Light"
+
+    assert ThemeKind.OpenCodeDark.next() == .OpenCodeLight
+    assert ThemeKind.OpenCodeLight.next() == .WarmPaper
+    assert ThemeKind.WarmPaper.next() == .StudyLamp
+    assert ThemeKind.StudyLamp.next() == .OpenCodeDark
+}
+
+test "WarmPaper and StudyLamp editorial palette hex values" {
+    let wp = palette(.WarmPaper)
+    assert !wp.is_dark
+    assert wp.canvas == rgb(0xF6F4EFu32)
+    assert wp.surface == rgb(0xFFFFFFu32)
+    assert wp.rail == rgb(0xEEEAE2u32)
+    assert wp.elevated == rgb(0xF9F7F3u32)
+    assert wp.ribbon_tab == rgb(0xEEEAE2u32)
+    assert wp.ribbon_band == rgb(0xF5F1E8u32)
+    assert wp.rule == rgb(0xDDD6C8u32)
+    assert wp.ink == rgb(0x1E1D1Bu32)
+    assert wp.ink_muted == rgb(0x645E55u32)
+    assert wp.accent == rgb(0x1F5E43u32)
+    assert wp.accent_tint == rgba(0x1F5E431Cu32)
+    assert wp.amber == rgb(0xB87A1Eu32)
+    assert wp.amber_tint == rgba(0xB87A1E1Fu32)
+    assert wp.crimson == rgb(0xB83A2Du32)
+    assert wp.crimson_tint == rgba(0xB83A2D1Au32)
+    assert wp.hover == rgba(0x1E1D1B0Du32)
+    assert wp.press == rgba(0x1E1D1B14u32)
+    assert wp.scrim == rgba(0x100E0C6Eu32)
+    assert wp.board_frame == rgb(0xE8E1D3u32)
+    assert wp.btn_quiet == rgb(0xEAE4D8u32)
+
+    let sl = palette(.StudyLamp)
+    assert sl.is_dark
+    assert sl.canvas == rgb(0x141311u32)
+    assert sl.surface == rgb(0x1D1B18u32)
+    assert sl.rail == rgb(0x181614u32)
+    assert sl.elevated == rgb(0x25221Eu32)
+    assert sl.ribbon_tab == rgb(0x181614u32)
+    assert sl.ribbon_band == rgb(0x24211Eu32)
+    assert sl.rule == rgb(0x322E28u32)
+    assert sl.ink == rgb(0xECE6DAu32)
+    assert sl.ink_muted == rgb(0x9C9488u32)
+    assert sl.accent == rgb(0x43A377u32)
+    assert sl.accent_tint == rgba(0x43A3772Eu32)
+    assert sl.amber == rgb(0xDDA142u32)
+    assert sl.amber_tint == rgba(0xDDA1422Eu32)
+    assert sl.crimson == rgb(0xE05E50u32)
+    assert sl.crimson_tint == rgba(0xE05E502Bu32)
+    assert sl.hover == rgba(0xFFFFFF10u32)
+    assert sl.press == rgba(0xFFFFFF18u32)
+    assert sl.scrim == rgba(0x100E0C6Eu32)
+    assert sl.board_frame == rgb(0x25221Du32)
+    assert sl.btn_quiet == rgb(0x2B2824u32)
+}
+
+test "OpenCodeDark and OpenCodeLight match anomalyco/rune theme.json hex parity" {
+    let od = palette(.OpenCodeDark)
+    assert od.is_dark
+    assert od.canvas == rgb(0x121212u32)
+    assert od.rail == rgb(0x191919u32)
+    assert od.surface == rgb(0x1C1C1Cu32)
+    assert od.elevated == rgb(0x232323u32)
+    assert od.ribbon_tab == rgb(0x161616u32)
+    assert od.ribbon_band == rgb(0x1C1C1Cu32)
+    assert od.rule == rgb(0x4D4C4Au32)
+    assert od.rule_subtle == rgb(0x282828u32)
+    assert od.ink == rgb(0xEDEDEDu32)
+    assert od.ink_muted == rgb(0xA0A0A0u32)
+    assert od.accent == rgb(0x1456F7u32)
+    assert od.accent_tint == rgba(0x022FA644u32)
+    assert od.accent_text == rgb(0xFFFFFFu32)
+    assert od.amber == rgb(0xFFB224u32)
+    assert od.amber_tint == rgba(0x4E410B88u32)
+    assert od.crimson == rgb(0xE5484Du32)
+    assert od.crimson_tint == rgba(0x1F0603CCu32)
+    assert od.blue == rgb(0xC0D4FBu32)
+    assert od.blue_tint == rgba(0x022FA644u32)
+    assert od.hover == rgba(0xFFFFFF0Du32)
+    assert od.press == rgb(0x282727u32)
+    assert od.board_frame == rgb(0x202020u32)
+    assert od.btn_quiet == rgb(0x232323u32)
+
+    let ol = palette(.OpenCodeLight)
+    assert !ol.is_dark
+    assert ol.canvas == rgb(0xF8F8F8u32)
+    assert ol.rail == rgb(0xEDEDEDu32)
+    assert ol.surface == rgb(0xFFFFFFu32)
+    assert ol.elevated == rgb(0xF3F3F3u32)
+    assert ol.ribbon_tab == rgb(0xEDEDEDu32)
+    assert ol.ribbon_band == rgb(0xF8F8F8u32)
+    assert ol.rule == rgb(0xC1C0C0u32)
+    assert ol.rule_subtle == rgb(0xDBDBDBu32)
+    assert ol.ink == rgb(0x171717u32)
+    assert ol.ink_muted == rgb(0x6F6F6Fu32)
+    assert ol.accent == rgb(0x054DFDu32)
+    assert ol.accent_tint == rgb(0xD2E1FDu32)
+    assert ol.accent_text == rgb(0xFFFFFFu32)
+    assert ol.amber == rgb(0xAD5700u32)
+    assert ol.amber_tint == rgba(0xFCE05A44u32)
+    assert ol.crimson == rgb(0xDC3E42u32)
+    assert ol.crimson_tint == rgb(0xFFF2F0u32)
+    assert ol.blue == rgb(0x0445E6u32)
+    assert ol.blue_tint == rgb(0xD2E1FDu32)
+    assert ol.hover == rgba(0x0000000Au32)
+    assert ol.press == rgb(0xE2E2E2u32)
+    assert ol.board_frame == rgb(0xEBEBEBu32)
+    assert ol.btn_quiet == rgb(0xF3F3F3u32)
+}
+
+test "all 4 palettes have distinct polarity and opaque primary tokens" {
+    let kinds: [ThemeKind; 4] = [.OpenCodeDark, .OpenCodeLight, .WarmPaper, .StudyLamp]
+    for k in kinds {
+        let p = palette(k)
+        assert p.is_dark == k.is_dark()
+        assert p.canvas.a == 1.0
+        assert p.surface.a == 1.0
+        assert p.ink.a == 1.0
+        assert p.accent.a == 1.0
+        assert p.accent_text.a == 1.0
+        assert p.amber.a == 1.0
+        assert p.crimson.a == 1.0
+        assert p.blue.a == 1.0
+        assert p.accent_tint.a > 0.0 && p.accent_tint.a <= 1.0
+        assert p.amber_tint.a > 0.0 && p.amber_tint.a <= 1.0
+        assert p.crimson_tint.a > 0.0 && p.crimson_tint.a <= 1.0
+        assert p.blue_tint.a > 0.0 && p.blue_tint.a <= 1.0
+        assert p.canvas != p.ink
+        assert p.accent != p.accent_text
+        if p.is_dark {
+            assert p.canvas.r < p.ink.r
+        } else {
+            assert p.canvas.r > p.ink.r
+        }
+    }
+    assert palette(.OpenCodeDark).canvas != palette(.StudyLamp).canvas
+    assert palette(.OpenCodeLight).canvas != palette(.WarmPaper).canvas
+}
+
+test "corner radius scale matches spec" {
+    assert R_XS == 5.0
+    assert R_SM == 7.0
+    assert R_MD == 11.0
+    assert R_LG == 15.0
+    assert R_PILL == 999.0
+}
+
+test "typography roles map to expected sizes and faces" {
+    assert font_for(.Body).size_pt == 14.5 && font_for(.Body).face == ui.FACE_REGULAR
+    assert font_for(.BodyBold).size_pt == 14.5 && font_for(.BodyBold).face == ui.FACE_SEMIBOLD
+    assert font_for(.Sm).size_pt == 13.0 && font_for(.Sm).face == ui.FACE_REGULAR
+    assert font_for(.SmMed).size_pt == 13.0 && font_for(.SmMed).face == ui.FACE_MEDIUM
+    assert font_for(.SmBold).size_pt == 13.0 && font_for(.SmBold).face == ui.FACE_SEMIBOLD
+    assert font_for(.Xs).size_pt == 12.0 && font_for(.Xs).face == ui.FACE_REGULAR
+    assert font_for(.XsMed).size_pt == 12.0 && font_for(.XsMed).face == ui.FACE_MEDIUM
+    assert font_for(.XsBold).size_pt == 12.0 && font_for(.XsBold).face == ui.FACE_SEMIBOLD
+    assert font_for(.Xxs).size_pt == 10.5 && font_for(.Xxs).face == ui.FACE_MEDIUM
+    assert font_for(.Title).size_pt == 26.0 && font_for(.Title).face == ui.FACE_BOLD
+    assert font_for(.Heading).size_pt == 19.0 && font_for(.Heading).face == ui.FACE_BOLD
+    assert font_for(.Subheading).size_pt == 15.5 && font_for(.Subheading).face == ui.FACE_SEMIBOLD
+    assert font_for(.MonoXs).size_pt == 11.5 && font_for(.MonoXs).face == ui.FACE_TABULAR_MONO
+    assert font_for(.MonoSm).size_pt == 13.0 && font_for(.MonoSm).face == ui.FACE_TABULAR_MONO
+    assert font_for(.MonoLg).size_pt == 17.0 && font_for(.MonoLg).face == ui.FACE_TABULAR_MONO
+    assert font_for(.Keycap).size_pt == 10.0 && font_for(.Keycap).face == ui.FACE_TABULAR_MONO
+    assert font_for(.TitleSm).size_pt == 15.5 && font_for(.TitleSm).face == ui.FACE_SEMIBOLD
+    assert font_for(.BaseBold).size_pt == 14.5 && font_for(.BaseBold).face == ui.FACE_SEMIBOLD
+    assert font_for(.SerifH1).size_pt == 26.0 && font_for(.SerifH1).face == FACE_SERIF_BOLD
+    assert font_for(.SerifH2).size_pt == 19.0 && font_for(.SerifH2).face == FACE_SERIF_BOLD
+    assert font_for(.SerifH3).size_pt == 15.5 && font_for(.SerifH3).face == FACE_SERIF_BOLD
+    assert font_for(.SerifQuote).size_pt == 15.0 && font_for(.SerifQuote).face == FACE_SERIF_REGULAR
+    assert font_for(.RibbonLabel).size_pt == 10.0 && font_for(.RibbonLabel).face == ui.FACE_SEMIBOLD
+    assert font_for(.MonoBase).size_pt == 14.5 && font_for(.MonoBase).face == ui.FACE_MONO
+    assert FACE_SERIF_REGULAR == ui.FACE_USER
+    assert FACE_SERIF_BOLD == ui.FACE_USER + 1u8
+    assert font_for(.SerifBody).size_pt == 15.0 && font_for(.SerifBody).face == FACE_SERIF_REGULAR
+    assert font_for(.SerifHeading).size_pt == 19.0 && font_for(.SerifHeading).face == FACE_SERIF_BOLD
+    assert font_for(.RibbonTab).size_pt == 13.0 && font_for(.RibbonTab).face == ui.FACE_MEDIUM
+    assert font_for(.RibbonTabActive).size_pt == 13.0 && font_for(.RibbonTabActive).face == ui.FACE_SEMIBOLD
+}
+
+test "button and shadow style constructors across themes" {
+    let kinds: [ThemeKind; 4] = [.OpenCodeDark, .OpenCodeLight, .WarmPaper, .StudyLamp]
+    let btns: [BtnKind; 6] = [.Primary, .Secondary, .Quiet, .Amber, .Danger, .Ghost]
+    for k in kinds {
+        let p = palette(k)
+        for b in btns {
+            let st = btn_style(p, b)
+            assert st.radius == R_SM
+            assert st.corners == ui.CornerShape.Squircle
+            assert st.pad.specified
+            assert st.bg is .Some(_)
+            assert st.hover_bg is .Some(_)
+            assert st.pressed_bg is .Some(_)
+            assert st.color is .Some(_)
+        }
+        let pri = btn_style(p, .Primary)
+        assert pri.bg == .Some(p.accent)
+        assert pri.color == .Some(p.accent_text)
+        assert pri.shadow_blur > 0.0
+
+        let sec = btn_style(p, .Secondary)
+        assert sec.bg == .Some(p.accent_tint)
+        assert sec.border_w == 1.0
+        assert sec.border == .Some(with_alpha(p.accent, 0.35))
+
+        let danger = btn_style(p, .Danger)
+        assert danger.bg == .Some(p.crimson_tint)
+        assert danger.color == .Some(p.crimson)
+
+        let amber = btn_style(p, .Amber)
+        assert amber.bg == .Some(p.amber_tint)
+        assert amber.color == .Some(p.amber)
+
+        let ghost = btn_style(p, .Ghost)
+        assert ghost.bg == .Some(ui.Color.clear())
+        assert ghost.shadow_alpha == 0.0
+    }
+
+    let s_none = apply_shadow(ui.Style.plain(), .None, false)
+    assert s_none.shadow_blur == 0.0 && s_none.shadow_alpha == 0.0
+    let s_modal_dark = apply_shadow(ui.Style.plain(), .Modal, true)
+    let s_modal_light = apply_shadow(ui.Style.plain(), .Modal, false)
+    assert s_modal_dark.shadow_alpha > s_modal_light.shadow_alpha
+    assert s_modal_dark.shadow_blur == 48.0
+}
+
+test "surface, pill, keycap, input, modal, toolbar, and rail styles" {
+    let p = palette(.WarmPaper)
+
+    let card = card_style(p)
+    assert card.bg == .Some(p.surface)
+    assert card.radius == R_MD && card.squircle && card.border_w == 1.0
+    assert card.shadow_blur == 18.0
+
+    let ecard = elevated_card_style(p)
+    assert ecard.bg == .Some(p.elevated)
+    assert ecard.radius == R_MD && ecard.shadow_blur > card.shadow_blur
+
+    let pill = pill_style(p.accent_tint, p.accent, p.accent)
+    assert pill.radius == R_PILL && pill.corners == ui.CornerShape.Capsule
+    assert pill.bg == .Some(p.accent_tint) && pill.color == .Some(p.accent) && pill.border_w == 1.0
+
+    let pill_borderless = pill_style(p.accent_tint, p.accent, ui.Color.clear())
+    assert pill_borderless.border_w == 0.0
+
+    let kc = keycap_style(p)
+    assert kc.bg == .Some(p.elevated) && kc.radius == R_XS && kc.font.face == ui.FACE_TABULAR_MONO
+
+    let inp = input_style(p)
+    assert inp.bg == .Some(p.surface) && inp.caret_ink == .Some(p.accent)
+    assert inp.pressed_border == .Some(p.accent) && inp.border_w == 1.0
+
+    let scrim = modal_scrim_style(p)
+    assert scrim.bg == .Some(p.scrim) && scrim.overlay && scrim.blocks_input
+
+    let modal = modal_surface_style(p)
+    assert modal.bg == .Some(p.surface) && modal.radius == R_LG && modal.clip_children
+    assert modal.shadow_blur == 48.0
+
+    let tb = toolbar_style(p)
+    assert tb.bg == .Some(p.ribbon_band) && tb.border == .Some(p.rule_subtle)
+
+    let rail = rail_style(p)
+    assert rail.bg == .Some(p.rail) && rail.border == .Some(p.rule_subtle)
+}

@@ -1,0 +1,552 @@
+namespace bloodstained_kit
+
+@derive(Copy, Eq, Show)
+enum KitTestMsg {
+    Noop,
+    BtnClicked { tag: u32 },
+    Copied,
+    LinkOpened,
+    SpanClicked { idx: u32 },
+    SortCol { col: u64 },
+    SelectRow { row: u64 },
+    ToggleTree { id: u64 },
+    SelectTree { id: u64 },
+    QueryChanged,
+    ClearQuery,
+    FindPrev,
+    FindNext,
+    FindClose,
+    Dec,
+    Inc,
+    ToggleCollapse,
+    ChipClicked { idx: u32 },
+    SegmentSelected { idx: u32 },
+}
+
+struct KitTestApp {
+    pub last_tag: u32,
+    pub clicks: u32,
+    pub copied: bool,
+    pub query: str,
+    pub table: bloodstained_headless.TableState,
+    pub tree: bloodstained_headless.TreeState,
+    pub count: i32,
+    pub expanded: bool,
+    pub active_seg: u32,
+}
+
+priv fn test_app_new() -> KitTestApp {
+    KitTestApp {
+        last_tag: 0u32,
+        clicks: 0u32,
+        copied: false,
+        query: "sicilian",
+        table: bloodstained_headless.TableState.new(10u64),
+        tree: bloodstained_headless.TreeState.new(),
+        count: 5,
+        expanded: false,
+        active_seg: 0u32,
+    }
+}
+
+priv fn kit_update(mut app: KitTestApp, move msg: KitTestMsg, move cmds: ui.Cmds<KitTestMsg>) -> ui.Cmds<KitTestMsg> {
+    match msg {
+        .Noop => {},
+        .BtnClicked { tag } => {
+            app.last_tag = tag
+            app.clicks = app.clicks + 1u32
+        },
+        .Copied => { app.copied = true },
+        .LinkOpened => { app.clicks = app.clicks + 1u32 },
+        .SpanClicked { idx } => {
+            app.last_tag = idx
+            app.clicks = app.clicks + 1u32
+        },
+        .SortCol { col } => { app.table.toggle_sort(col) },
+        .SelectRow { row } => { app.table.select_row(.Some(row)) },
+        .ToggleTree { id } => { let _ = app.tree.toggle_expand(id) },
+        .SelectTree { id } => { app.tree.select(.Some(id)) },
+        .QueryChanged => {},
+        .ClearQuery => { app.query = "" },
+        .FindPrev => { app.clicks = app.clicks + 1u32 },
+        .FindNext => { app.clicks = app.clicks + 1u32 },
+        .FindClose => { app.clicks = app.clicks + 1u32 },
+        .Dec => { app.count = app.count - 1 },
+        .Inc => { app.count = app.count + 1 },
+        .ToggleCollapse => { app.expanded = !app.expanded },
+        .ChipClicked { idx } => {
+            app.last_tag = idx
+            app.clicks = app.clicks + 1u32
+        },
+        .SegmentSelected { idx } => {
+            app.active_seg = idx
+            app.clicks = app.clicks + 1u32
+        },
+    }
+    cmds
+}
+
+priv fn kit_draw_buttons(app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0) }, |mut v| {
+        draw_btn(mut v, "primary", "Start Set", .Primary, pal, .BtnClicked { tag: 1u32 })
+        draw_btn(mut v, "secondary", "Hint", .Secondary, pal, .BtnClicked { tag: 2u32 })
+        draw_btn(mut v, "quiet", "Skip", .Quiet, pal, .BtnClicked { tag: 3u32 })
+        draw_btn(mut v, "amber", "Review", .Amber, pal, .BtnClicked { tag: 4u32 })
+        draw_btn(mut v, "danger", "Reset", .Danger, pal, .BtnClicked { tag: 5u32 })
+        draw_btn(mut v, "ghost", "Later", .Ghost, pal, .BtnClicked { tag: 6u32 })
+        draw_icon_btn(mut v, "ic_btn", ICON_PLAY, "Play", .Primary, pal, 14.0, .BtnClicked { tag: 7u32 })
+        draw_pill(mut v, "pill", "Cycle 3", pal.accent_tint, pal.accent, bloodstained_themes.with_alpha(pal.accent, 0.3))
+        draw_keycap(mut v, "kbd", "Esc", pal)
+        draw_callout(mut v, "call_i", .Info, "Tip", "Press space to play", pal)
+        draw_callout(mut v, "call_a", .Accent, "Solved", "Great tactical vision", pal)
+        draw_callout(mut v, "call_w", .Amber, "Hint", "Look at the bishop diagonal", pal)
+        draw_callout(mut v, "call_d", .Crimson, "Wrong", "Black escapes on f7", pal)
+        draw_copy_btn(mut v, "copy", "Copy FEN", app.copied, pal, .Copied)
+        draw_link(mut v, "link", "Open in Studio", pal, .LinkOpened)
+        draw_progress_bar(mut v, "prog", 0.65, 220.0, 8.0, pal.accent, pal)
+        draw_divider(mut v, "div", pal)
+    })
+}
+
+test "buttons, pills, keycaps, callouts, copy, link, and progress bar render headlessly and click fires msg" {
+    let scene = ui.Scene.new<KitTestMsg>(640.0, 800.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_with(app, mut shell, text, kit_draw_buttons)
+    assert shell.presented == 1u64
+    assert shell.quads > 10u64
+
+    // Click inside the first button ("Start Set") near (30, 22).
+    scene.input_with(mut app, ui.Input.Down { x: 30.0, y: 22.0 }, kit_draw_buttons, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 30.0, y: 22.0 }, kit_draw_buttons, kit_update)
+    let _ = scene.step_with(app, mut shell, text, kit_draw_buttons)
+    assert app.clicks == 1u32
+    assert app.last_tag == 1u32
+}
+
+test "all 24 SVG icons exist, tint currentColor, rasterize to RGBA8, and paint canvas strokes" {
+    let catalog: [SvgIcon; 24] = [
+        ICON_SEARCH, ICON_SIDEBAR, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT,
+        ICON_CHEVRON_UP, ICON_CHEVRON_DOWN, ICON_SKIP_START, ICON_SKIP_END,
+        ICON_PLAY, ICON_PAUSE, ICON_SPARKLES, ICON_ROTATE_CCW,
+        ICON_BOOKMARK, ICON_HELP, ICON_SUN, ICON_MOON,
+        ICON_CHECK, ICON_X, ICON_FLIP, ICON_EYE,
+        ICON_SETTINGS, ICON_TRASH, ICON_PLUS, ICON_MINUS,
+    ]
+    let green = bloodstained_themes.rgb(0x1F5E43u32)
+    let hex = color_to_hex_rgb(green)
+    assert hex == "#1F5E43"
+
+    let white_hex = color_to_hex_rgb(bloodstained_themes.rgb(0xFFFFFFu32))
+    assert white_hex == "#FFFFFF"
+
+    let replaced = replace_current_color("stroke=\"currentColor\" fill=\"currentColor\"", "#1F5E43")
+    assert replaced == "stroke=\"#1F5E43\" fill=\"#1F5E43\""
+
+    for ic in catalog {
+        assert !ic.name.is_empty()
+        assert ic.view == 24.0
+        assert !ic.svg_markup.is_empty()
+
+        let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0u64)
+        paint_svg_icon(ic, 24.0, green, mut ctx)
+        assert ctx.len() > 0u64
+    }
+
+    // Rasterize representative icons using pure-Blood svg.render.
+    let surf = try {
+        rasterize_svg_icon(ICON_CHECK, 24u32, green)?
+    } catch {
+        _ => { assert false; return }
+    }
+    assert surf.width == 24u64 && surf.height == 24u64
+    assert surf.pixels.len() == 24u64 * 24u64 * 4u64
+
+    let nonzero_alpha: u64 = 0u64
+    let i: u64 = 3u64
+    while i < surf.pixels.len() {
+        if surf.pixels[i] > 0u8 {
+            nonzero_alpha = nonzero_alpha + 1u64
+        }
+        i = i + 4u64
+    }
+    assert nonzero_alpha > 10u64
+
+    let surf_search = try {
+        rasterize_svg_icon(ICON_SEARCH, 32u32, bloodstained_themes.rgb(0xB83A2Du32))?
+    } catch {
+        _ => { assert false; return }
+    }
+    assert surf_search.width == 32u64 && surf_search.height == 32u64
+    assert surf_search.pixels.len() == 32u64 * 32u64 * 4u64
+}
+
+test "shapes paint chess arrows, rings, and square highlights onto ui.canvas" {
+    let green = bloodstained_themes.rgba(0x1F5E43D6u32)
+    let amber = bloodstained_themes.rgba(0xD4921D66u32)
+    let blue = bloodstained_themes.rgb(0x28629Eu32)
+    let (x1, y1) = square_center(4u32, 1u32, false, 64.0)
+    let (x2, y2) = square_center(4u32, 3u32, false, 64.0)
+    assert x1 == 288.0 && y1 == 416.0
+    assert x2 == 288.0 && y2 == 288.0
+
+    let (fx1, fy1) = square_center(0u32, 0u32, true, 64.0)
+    assert fx1 == 480.0 && fy1 == 32.0
+
+    let highlights: [BoardHighlight; 1] = [BoardHighlight { cx: x2, cy: y2, half_size: 28.0, color: amber }]
+    let arrows: [BoardArrow; 1] = [BoardArrow.for_square_size(x1, y1, x2, y2, 64.0, green)]
+    let rings: [BoardRing; 1] = [BoardRing { cx: x1, cy: y1, radius: 24.0, stroke_w: 3.5, color: blue }]
+
+    let ctx = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 512.0, 512.0), 0u64)
+    paint_board_annotations(highlights, arrows, rings, mut ctx)
+    // 1 arrow shaft + 1 ring arc = 2 strokes; 1 highlight (2 tris) + 1 arrowhead (1 tri) = 3 tris.
+    assert ctx.len() == 2u64
+    assert ctx.tri_len() == 3u64
+
+    // Degenerate zero-length arrow emits nothing.
+    let ctx2 = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 64.0, 64.0), 0u64)
+    paint_arrow(BoardArrow.for_square_size(10.0, 10.0, 10.0, 10.0, 64.0, green), mut ctx2)
+    assert ctx2.len() == 0u64 && ctx2.tri_len() == 0u64
+
+    // Verify canvas integration inside ui.Scene.
+    let scene = ui.Scene.new<KitTestMsg>(512.0, 512.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, |_app, mut v| {
+        draw_board_annotations(mut v, "board_ann", ui.Size { w: 512.0, h: 512.0 }, highlights, arrows, rings)
+    })
+    assert shell.presented == 1u64
+    assert shell.strokes >= 2u64
+}
+
+priv fn draw_rich_test(_app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let row_spans = Vec.new<TextSpan<KitTestMsg>>()
+    row_spans.push(TextSpan.link<KitTestMsg>("1.Nf3", .MonoSm, .Some(pal.accent_text), .Some(pal.accent), .SpanClicked { idx: 42u32 }))
+    row_spans.push(TextSpan.plain<KitTestMsg>("prepares"))
+    row_spans.push(TextSpan.styled<KitTestMsg>("d4", .MonoSm, .Some(pal.amber), .Some(pal.amber_tint)))
+
+    let lines = Vec.new<Vec<TextSpan<KitTestMsg>>>()
+    lines.push(row_spans)
+    draw_rich_paragraph(mut v, "prose", lines.view_of(), pal, 6.0, 6.0)
+}
+
+test "rich text renders mixed inline spans and clickable span dispatches message" {
+    let scene = ui.Scene.new<KitTestMsg>(480.0, 200.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_rich_test)
+    assert shell.presented == 1u64
+    assert shell.quads >= 2u64
+
+    // First chip "1.Nf3" sits at top-left.
+    scene.input_with(mut app, ui.Input.Down { x: 18.0, y: 10.0 }, draw_rich_test, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 18.0, y: 10.0 }, draw_rich_test, kit_update)
+    assert app.clicks == 1u32
+    assert app.last_tag == 42u32
+}
+
+priv fn draw_data_views_test(app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let cols: [TableColumn; 3] = [
+        TableColumn { key: "id", title: "Puzzle", width: 80.0, align_right: false, sortable: true },
+        TableColumn { key: "motif", title: "Motif", width: 0.0, align_right: false, sortable: true },
+        TableColumn { key: "elo", title: "Rating", width: 80.0, align_right: true, sortable: true },
+    ]
+    let r0 = Vec.new<str>()
+    r0.push("#101"); r0.push("Back rank"); r0.push("1520")
+    let r1 = Vec.new<str>()
+    r1.push("#102"); r1.push("Pin"); r1.push("1680")
+    let rows = Vec.new<Vec<str>>()
+    rows.push(r0); rows.push(r1)
+
+    let tree_items: [TreeItem; 2] = [
+        TreeItem { id: 1u64, depth: 0u64, label: "Chapter 1", has_children: true, badge: "12" },
+        TreeItem { id: 2u64, depth: 1u64, label: "Back Rank", has_children: false, badge: "" },
+    ]
+    let desc: [DescriptionItem; 2] = [
+        DescriptionItem { term: "Cycle", detail: "3 of 7" },
+        DescriptionItem { term: "Accuracy", detail: "91%" },
+    ]
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.all(10.0) }, |mut v| {
+        draw_search_bar(mut v, "search", app.query, "Search puzzles...", "2 / 24", pal, |move _q| .QueryChanged, .ClearQuery)
+        draw_find_bar(mut v, "find", app.query, "1 / 3", pal, |move _q| .QueryChanged, .FindPrev, .FindNext, .FindClose)
+        draw_data_table(mut v, "tbl", cols, rows.view_of(), app.table, pal, "No puzzles", |c| .SortCol { col: c }, |r| .SelectRow { row: r })
+        draw_tree(mut v, "tree", tree_items, app.tree, pal, |id| .ToggleTree { id }, |id| .SelectTree { id })
+        draw_number_field(mut v, "num", "Goal", "${app.count}", pal, .Dec, .Inc)
+        draw_collapsible(mut v, "coll", "Details", app.expanded, pal, .ToggleCollapse, |mut v| {
+            draw_description_list(mut v, "desc", desc, 90.0, pal)
+        })
+        draw_scroll_bar(mut v, "sb_v", 120.0, 6.0, 0.4, 0.3, true, pal)
+        draw_scroll_bar(mut v, "sb_h", 120.0, 6.0, 0.2, 0.5, false, pal)
+    })
+}
+
+test "data views (table, tree, search, find, number stepper, collapsible, description list, scroll bar) render and update state" {
+    let scene = ui.Scene.new<KitTestMsg>(720.0, 800.0)
+    let app = test_app_new()
+    app.table.toggle_sort(2u64)
+    app.table.select_row(.Some(1u64))
+    app.tree.expand(1u64)
+    app.tree.select(.Some(2u64))
+    app.expanded = true
+
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_data_views_test)
+    assert shell.presented == 1u64
+    assert shell.quads > 12u64
+    assert shell.strokes > 0u64
+
+    // Empty table state also renders cleanly in its own fresh scene.
+    let empty_scene = ui.Scene.new<KitTestMsg>(480.0, 200.0)
+    let empty_shell = ui.FakeShell {}
+    let empty_rows = Vec.new<Vec<str>>()
+    let cols: [TableColumn; 1] = [TableColumn { key: "k", title: "Col", width: 0.0, align_right: false, sortable: true }]
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    let _ = empty_scene.step_with(app, mut empty_shell, ui.OutlineText {}, |a, mut v| {
+        draw_data_table(mut v, "empty_tbl", cols, empty_rows.view_of(), a.table, pal, "Nothing here", |c| .SortCol { col: c }, |r| .SelectRow { row: r })
+    })
+    assert empty_shell.presented == 1u64
+    assert empty_shell.quads > 0u64
+}
+
+priv fn draw_interactive_table(app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    let cols: [TableColumn; 2] = [
+        TableColumn { key: "id", title: "Puzzle", width: 120.0, align_right: false, sortable: true },
+        TableColumn { key: "elo", title: "Rating", width: 120.0, align_right: true, sortable: true },
+    ]
+    let r0 = Vec.new<str>()
+    r0.push("#101"); r0.push("1520")
+    let r1 = Vec.new<str>()
+    r1.push("#102"); r1.push("1680")
+    let rows = Vec.new<Vec<str>>()
+    rows.push(r0); rows.push(r1)
+    draw_data_table(mut v, "tbl", cols, rows.view_of(), app.table, pal, "Empty", |c| .SortCol { col: c }, |r| .SelectRow { row: r })
+}
+
+test "interactive data table header click toggles sort and row click selects row" {
+    let scene = ui.Scene.new<KitTestMsg>(320.0, 200.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_interactive_table)
+    assert app.table.sort_col is .None
+    assert app.table.selected_row is .None
+
+    // Click first column header ("Puzzle") to sort ascending, then again to flip descending.
+    scene.input_with(mut app, ui.Input.Down { x: 40.0, y: 14.0 }, draw_interactive_table, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 40.0, y: 14.0 }, draw_interactive_table, kit_update)
+    assert app.table.sort_col == .Some(0u64) && app.table.sort_asc
+
+    scene.input_with(mut app, ui.Input.Down { x: 40.0, y: 14.0 }, draw_interactive_table, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 40.0, y: 14.0 }, draw_interactive_table, kit_update)
+    assert app.table.sort_col == .Some(0u64) && !app.table.sort_asc
+
+    // Click first data row to select row 0.
+    scene.input_with(mut app, ui.Input.Down { x: 40.0, y: 46.0 }, draw_interactive_table, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 40.0, y: 46.0 }, draw_interactive_table, kit_update)
+    assert app.table.selected_row == .Some(0u64)
+}
+
+test "procedural sound synthesis generates valid, bounded, non-silent waveforms for all cues" {
+    let cues: [SoundCue; 7] = [.Move, .Capture, .Check, .Correct, .Wrong, .Click, .Complete]
+    let sr: u32 = 44100u32
+
+    for cue in cues {
+        let pcm = synthesize_cue(cue, sr)
+        let expected_min = ((cue_duration_ms(cue).to_u64() * sr.to_u64()) / 1000u64)
+        assert pcm.len() >= expected_min
+        let peak: f32 = 0.0
+        for i in 0u64..pcm.len() {
+            let s = pcm[i]
+            assert std.f32.is_finite(s)
+            assert s >= -1.0 && s <= 1.0
+            let a = std.f32.abs(s)
+            if a > peak {
+                peak = a
+            }
+        }
+        assert peak > 0.1
+    }
+
+    let empty = synthesize_cue(.Click, 0u32)
+    assert empty.is_empty()
+}
+
+priv fn draw_interactive_tree_and_stepper(app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let items: [TreeItem; 2] = [
+        TreeItem { id: 10u64, depth: 0u64, label: "Openings", has_children: true, badge: "4" },
+        TreeItem { id: 11u64, depth: 1u64, label: "Sicilian", has_children: false, badge: "" },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 6.0, pad: ui.Insets.all(0.0) }, |mut v| {
+        draw_tree(mut v, "tree", items, app.tree, pal, |id| .ToggleTree { id }, |id| .SelectTree { id })
+        draw_number_field(mut v, "stepper", "", "${app.count}", pal, .Dec, .Inc)
+        draw_collapsible(mut v, "coll", "Notes", app.expanded, pal, .ToggleCollapse, |mut v| {
+            v.label("Expanded content")
+        })
+    })
+}
+
+test "interactive tree toggles/selects, number field steps, and collapsible toggles" {
+    let scene = ui.Scene.new<KitTestMsg>(360.0, 240.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_interactive_tree_and_stepper)
+    assert !app.tree.is_expanded(10u64)
+    assert app.tree.selected is .None
+
+    // Click tree chevron on row 0 ("Openings") to toggle expansion.
+    scene.input_with(mut app, ui.Input.Down { x: 16.0, y: 12.0 }, draw_interactive_tree_and_stepper, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 16.0, y: 12.0 }, draw_interactive_tree_and_stepper, kit_update)
+    let _ = scene.step_with(app, mut shell, ui.OutlineText {}, draw_interactive_tree_and_stepper)
+    assert app.tree.is_expanded(10u64)
+
+    // Click row 0 label to select node 10.
+    scene.input_with(mut app, ui.Input.Down { x: 60.0, y: 12.0 }, draw_interactive_tree_and_stepper, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 60.0, y: 12.0 }, draw_interactive_tree_and_stepper, kit_update)
+    assert app.tree.selected == .Some(10u64)
+}
+
+priv fn make_sample_wrap_chips(pal: bloodstained_themes.Palette) -> Vec<WrapChip<KitTestMsg>> {
+    let chips = Vec.new<WrapChip<KitTestMsg>>()
+    let labels: [str; 5] = ["1.e4 e5", "2.Nf3 Nc6", "3.Bb5 a6", "4.Ba4 Nf6", "5.O-O"]
+    for i in 0u64..labels.len() {
+        let is_active = i == 2u64
+        chips.push(WrapChip {
+            key: "c_${i}",
+            label: labels[i].clone(),
+            bg: if is_active { pal.accent_tint } else { pal.elevated },
+            fg: if is_active { pal.accent } else { pal.ink },
+            border: .Some(if is_active { pal.accent } else { pal.rule }),
+            bold: is_active,
+            on_click: .Some(.ChipClicked { idx: (i + 1u64).to_u32() }),
+        })
+    }
+    chips
+}
+
+priv fn draw_wrap_chips_narrow(_app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let chips = make_sample_wrap_chips(pal)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_wrap_chips(mut v, "wrap", chips.view_of(), 140.0, 6.0, 6.0)
+    })
+}
+
+priv fn draw_wrap_chips_wide(_app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let chips = make_sample_wrap_chips(pal)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_wrap_chips(mut v, "wrap", chips.view_of(), 600.0, 6.0, 6.0)
+    })
+}
+
+test "draw_wrap_chips wraps into multiple rows when exceeding max_w and dispatches clicks" {
+    let text = ui.OutlineText {}
+    let app = test_app_new()
+
+    // Wide layout: all 5 chips fit in a single row.
+    let wide_scene = ui.Scene.new<KitTestMsg>(640.0, 300.0)
+    let wide_shell = ui.FakeShell {}
+    let _ = wide_scene.step_outline_with(app, mut wide_shell, text, draw_wrap_chips_wide)
+    assert wide_shell.presented == 1u64
+    let wide_nodes = wide_scene.node_count()
+
+    // Narrow layout: chips wrap into multiple rows (more row_ix containers than wide layout).
+    let narrow_scene = ui.Scene.new<KitTestMsg>(200.0, 300.0)
+    let narrow_shell = ui.FakeShell {}
+    let _ = narrow_scene.step_outline_with(app, mut narrow_shell, text, draw_wrap_chips_narrow)
+    assert narrow_shell.presented == 1u64
+    assert narrow_shell.quads >= 5u64
+    let narrow_nodes = narrow_scene.node_count()
+    assert narrow_nodes > wide_nodes
+
+    // Click inside the first chip ("1.e4 e5") near top-left inside root padding (8, 8).
+    narrow_scene.input_with(mut app, ui.Input.Down { x: 24.0, y: 18.0 }, draw_wrap_chips_narrow, kit_update)
+    narrow_scene.input_with(mut app, ui.Input.Up { x: 24.0, y: 18.0 }, draw_wrap_chips_narrow, kit_update)
+    assert app.clicks == 1u32
+    assert app.last_tag == 1u32
+}
+
+priv fn draw_chip_grid_test(_app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let chips = Vec.new<WrapChip<KitTestMsg>>()
+    for i in 1u64..=19u64 {
+        let solved = i <= 6u64
+        chips.push(WrapChip {
+            key: "ex_${i}",
+            label: "#${i}",
+            bg: if solved { pal.accent_tint } else { pal.elevated },
+            fg: if solved { pal.accent } else { pal.ink_muted },
+            border: .Some(if solved { pal.accent } else { pal.rule }),
+            bold: solved,
+            on_click: .Some(.ChipClicked { idx: i.to_u32() }),
+        })
+    }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.all(6.0) }, |mut v| {
+        draw_chip_grid(mut v, "grid", chips.view_of(), 5u64, 4.0)
+    })
+}
+
+test "draw_chip_grid renders uniform 5-column exercise grid and dispatches click" {
+    let scene = ui.Scene.new<KitTestMsg>(260.0, 240.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(app, mut shell, text, draw_chip_grid_test)
+    assert shell.presented == 1u64
+    assert shell.quads >= 19u64
+
+    // Empty grid should be a clean no-op.
+    let empty_scene = ui.Scene.new<KitTestMsg>(200.0, 100.0)
+    let empty_shell = ui.FakeShell {}
+    let empty_chips = Vec.new<WrapChip<KitTestMsg>>()
+    let _ = empty_scene.step_outline_with(app, mut empty_shell, text, |_a, mut v| {
+        draw_chip_grid(mut v, "empty_grid", empty_chips.view_of(), 5u64, 4.0)
+    })
+    assert empty_shell.presented == 1u64
+
+    // Click inside chip #1 at top-left cell.
+    scene.input_with(mut app, ui.Input.Down { x: 24.0, y: 16.0 }, draw_chip_grid_test, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 24.0, y: 16.0 }, draw_chip_grid_test, kit_update)
+    assert app.clicks == 1u32
+    assert app.last_tag == 1u32
+}
+
+priv fn draw_segmented_test(app: KitTestApp, mut v: ui.View<KitTestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let opts: [SegmentOption<KitTestMsg>; 3] = [
+        SegmentOption { key: "seg_study", label: "Study", active: app.active_seg == 0u32, on_select: .SegmentSelected { idx: 0u32 } },
+        SegmentOption { key: "seg_drill", label: "Drill", active: app.active_seg == 1u32, on_select: .SegmentSelected { idx: 1u32 } },
+        SegmentOption { key: "seg_review", label: "Review", active: app.active_seg == 2u32, on_select: .SegmentSelected { idx: 2u32 } },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0) }, |mut v| {
+        draw_segmented_control(mut v, "mode", opts, pal)
+    })
+}
+
+test "draw_segmented_control renders pill track with active segment and dispatches click" {
+    let scene = ui.Scene.new<KitTestMsg>(360.0, 120.0)
+    let app = test_app_new()
+    let shell = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = scene.step_outline_with(app, mut shell, text, draw_segmented_test)
+    assert shell.presented == 1u64
+    // Track quad + active segment quad (+ possible border/text).
+    assert shell.quads >= 2u64
+    assert app.active_seg == 0u32
+
+    // Click the second segment ("Drill") to switch active_seg from 0 to 1.
+    scene.input_with(mut app, ui.Input.Down { x: 88.0, y: 22.0 }, draw_segmented_test, kit_update)
+    scene.input_with(mut app, ui.Input.Up { x: 88.0, y: 22.0 }, draw_segmented_test, kit_update)
+    let _ = scene.step_outline_with(app, mut shell, text, draw_segmented_test)
+    assert app.active_seg == 1u32
+    assert app.clicks == 1u32
+}

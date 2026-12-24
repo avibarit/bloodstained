@@ -1,0 +1,469 @@
+/// Headless `ui.FakeShell` + `ui.OutlineText` tests for `bloodstained_shell`.
+namespace bloodstained_shell
+
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    let d = a - b
+    (if d < 0.0 { 0.0 - d } else { d }) <= eps
+}
+
+@derive(Copy, Eq)
+priv enum TestMsg {
+    SelectTab { idx: u64 }
+    CloseTab { idx: u64 }
+    QuickJump
+    BandAction
+    DismissModal
+    CardInsideClick
+    MenuAction { id: u64 }
+}
+
+@derive(Copy)
+priv struct ShellTestState {
+    active_tab: u64 = 0u64
+    closed_tab: u64 = 999u64
+    quick_jumps: u64 = 0u64
+    band_clicks: u64 = 0u64
+    band_collapsed: bool = false
+    sidebar_collapsed: bool = false
+    modal_open: bool = true
+    dismissed_count: u64 = 0u64
+    card_clicks: u64 = 0u64
+    last_menu: u64 = 0u64
+    menu_clicks: u64 = 0u64
+    split_ratio: f32 = 0.35
+    sheet_side: SheetSide = .Bottom
+    tab_style: TabStyle = .Pill
+}
+
+priv fn on_test_msg(
+    mut s: ShellTestState,
+    move msg: TestMsg,
+    move cmds: ui.Cmds<TestMsg>,
+) -> ui.Cmds<TestMsg> {
+    match move msg {
+        .SelectTab { idx } => s.active_tab = idx
+        .CloseTab { idx } => s.closed_tab = idx
+        .QuickJump => s.quick_jumps = s.quick_jumps + 1u64
+        .BandAction => s.band_clicks = s.band_clicks + 1u64
+        .DismissModal => {
+            s.modal_open = false
+            s.dismissed_count = s.dismissed_count + 1u64
+        }
+        .CardInsideClick => s.card_clicks = s.card_clicks + 1u64
+        .MenuAction { id } => {
+            s.last_menu = id
+            s.menu_clicks = s.menu_clicks + 1u64
+        }
+    }
+    cmds
+}
+
+// ---------------------------------------------------------------------------
+// Ribbon Bar & Band Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_ribbon_fixture(s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let tabs: [RibbonTabSpec<TestMsg>; 3] = [
+        RibbonTabSpec { key: "reader", label: "Reader", active: s.active_tab == 0u64, on_select: .SelectTab { idx: 0u64 } },
+        RibbonTabSpec { key: "studio", label: "Studio", active: s.active_tab == 1u64, on_select: .SelectTab { idx: 1u64 } },
+        RibbonTabSpec { key: "index", label: "Index", active: s.active_tab == 2u64, on_select: .SelectTab { idx: 2u64 } },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_ribbon_bar(mut v, "ribbon", "Woodpecker", 72.0, tabs, pal) { mut v =>
+            let jump_st = v.style(bloodstained_themes.btn_style(pal, .Secondary))
+            v.button_box("jump", "Jump", .Hug, .Fixed { pt: 24.0 }, jump_st, .QuickJump)
+        }
+        draw_ribbon_band(mut v, "band", s.band_collapsed, pal) { mut v =>
+            draw_ribbon_group(mut v, "grp-nav", "NAVIGATION", pal) { mut v =>
+                let btn_st = v.style(bloodstained_themes.btn_style(pal, .Ghost))
+                v.button_box("act", "Go", .Hug, .Fixed { pt: 26.0 }, btn_st, .BandAction)
+            }
+            draw_ribbon_sep(mut v, "sep1", pal, false)
+            draw_ribbon_group(mut v, "grp-view", "VIEW", pal) { mut v =>
+                let lbl_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+                v.text("hint", "Focus", lbl_st)
+            }
+            draw_ribbon_sep(mut v, "sep2", pal, true)
+        }
+    }
+}
+
+test "draw_ribbon_bar and draw_ribbon_band layout proportions and tab selection" {
+    let scene = ui.Scene.open<TestMsg>(128u64, 960.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState {}
+
+    let _ = scene.step_with(st, mut sh, tx, draw_ribbon_fixture)
+
+    let ribbon_id = ui.Id.root().child("root").child("ribbon")
+    let band_id = ui.Id.root().child("root").child("band")
+    let .Some(rr) = scene.rect_of(ribbon_id) else { assert false; return }
+    let .Some(br) = scene.rect_of(band_id) else { assert false; return }
+    assert approx(rr.h, bloodstained_themes.RIBBON_TAB_H, 0.5)
+    assert approx(rr.w, 960.0, 0.5)
+    assert approx(br.h, bloodstained_themes.RIBBON_BAND_H, 0.5)
+
+    // Active tab, inactive tabs, and title share the exact vertical center of `bar` (17.5pt),
+    // with symmetric top/bottom 2.5pt bars and button height <= 28.6pt (13.0 * 2.2) so CoreText
+    // stays on the vertically-centered single-line path.
+    let bar_id = ribbon_id.child("bar")
+    let tabs_id = bar_id.child("tabs")
+    let .Some(title_r) = scene.rect_of(bar_id.child("title")) else { assert false; return }
+    let .Some(reader_top) = scene.rect_of(tabs_id.child("reader").child("top")) else { assert false; return }
+    let .Some(reader_btn) = scene.rect_of(tabs_id.child("reader").child("btn")) else { assert false; return }
+    let .Some(reader_ind) = scene.rect_of(tabs_id.child("reader").child("ind")) else { assert false; return }
+    let .Some(studio_btn_r) = scene.rect_of(tabs_id.child("studio").child("btn")) else { assert false; return }
+    let .Some(index_btn_r) = scene.rect_of(tabs_id.child("index").child("btn")) else { assert false; return }
+    let title_cy = title_r.y + title_r.h * 0.5
+    let reader_cy = reader_btn.y + reader_btn.h * 0.5
+    let studio_cy = studio_btn_r.y + studio_btn_r.h * 0.5
+    let index_cy = index_btn_r.y + index_btn_r.h * 0.5
+    assert approx(reader_top.h, 2.5, 0.01)
+    assert approx(reader_ind.h, 2.5, 0.01)
+    assert approx(reader_btn.h, 26.0, 0.01)
+    assert approx(reader_cy, title_cy, 0.01)
+    assert approx(studio_cy, title_cy, 0.01)
+    assert approx(index_cy, title_cy, 0.01)
+    assert approx(reader_btn.y, studio_btn_r.y, 0.01)
+    assert approx(reader_btn.y, index_btn_r.y, 0.01)
+
+    // Activate Studio tab
+    let studio_btn = ribbon_id.child("bar").child("tabs").child("studio").child("btn")
+    scene.input_with(mut st, .Activate { id: studio_btn }, draw_ribbon_fixture, on_test_msg)
+    assert st.active_tab == 1u64
+
+    // Activate right-side QuickJump button
+    let jump_btn = ribbon_id.child("bar").child("right").child("jump")
+    scene.input_with(mut st, .Activate { id: jump_btn }, draw_ribbon_fixture, on_test_msg)
+    assert st.quick_jumps == 1u64
+
+    // Activate band command button
+    let band_act = band_id.child("content").child("grp-nav").child("controls").child("act")
+    scene.input_with(mut st, .Activate { id: band_act }, draw_ribbon_fixture, on_test_msg)
+    assert st.band_clicks == 1u64
+
+    // Collapse band -> height drops to 0
+    st.band_collapsed = true
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_ribbon_fixture)
+    let .Some(br2) = scene.rect_of(band_id) else { assert false; return }
+    assert approx(br2.h, 0.0, 0.5)
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar & Split Pane Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_sidebar_fixture(s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    let txt_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+    v.row("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_sidebar(mut v, "rail", 240.0, s.sidebar_collapsed, .Left, pal) { mut v =>
+            v.text("lbl", "Course", txt_st)
+        }
+        v.col("main", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.text("content", "Body", txt_st)
+        }
+    }
+}
+
+test "draw_sidebar expands to target width and collapses to zero" {
+    let scene = ui.Scene.open<TestMsg>(64u64, 800.0, 500.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState { sidebar_collapsed: false }
+
+    let _ = scene.step_with(st, mut sh, tx, draw_sidebar_fixture)
+    let rail_id = ui.Id.root().child("root").child("rail")
+    let main_id = ui.Id.root().child("root").child("main")
+    let .Some(rr) = scene.rect_of(rail_id) else { assert false; return }
+    let .Some(mr) = scene.rect_of(main_id) else { assert false; return }
+    assert approx(rr.w, 240.0, 0.5)
+    assert approx(mr.w, 560.0, 0.5)
+
+    st.sidebar_collapsed = true
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_sidebar_fixture)
+    let .Some(rr2) = scene.rect_of(rail_id) else { assert false; return }
+    let .Some(mr2) = scene.rect_of(main_id) else { assert false; return }
+    assert approx(rr2.w, 0.0, 0.5)
+    assert approx(mr2.w, 800.0, 0.5)
+}
+
+priv fn draw_split_fixture(s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let sp = bloodstained_headless.SplitDrag.new(s.split_ratio, 120.0, 200.0)
+    let txt_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+    draw_split_pane(
+        mut v,
+        "split",
+        .Horizontal,
+        sp,
+        801.0,
+        pal,
+        |mut v| { v.text("a", "Left", txt_st) },
+        |mut v| { v.text("b", "Right", txt_st) },
+    )
+}
+
+test "draw_split_pane sizes panes from SplitDrag ratio and constraints" {
+    let scene = ui.Scene.open<TestMsg>(64u64, 801.0, 500.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState { split_ratio: 0.35 }
+
+    let _ = scene.step_with(st, mut sh, tx, draw_split_fixture)
+    let split_id = ui.Id.root().child("split")
+    let .Some(r1) = scene.rect_of(split_id.child("first")) else { assert false; return }
+    let .Some(rd) = scene.rect_of(split_id.child("divider")) else { assert false; return }
+    let .Some(r2) = scene.rect_of(split_id.child("second")) else { assert false; return }
+    assert approx(r1.w, 280.0, 0.5)
+    assert approx(rd.w, 1.0, 0.5)
+    assert approx(r2.w, 520.0, 0.5)
+
+    // Ratio below min_a clamps to min_a = 120.0
+    st.split_ratio = 0.02
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_split_fixture)
+    let .Some(c1) = scene.rect_of(split_id.child("first")) else { assert false; return }
+    assert approx(c1.w, 120.0, 0.5)
+}
+
+priv fn draw_master_detail_fixture(_s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeLight)
+    let txt_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+    draw_master_detail(
+        mut v,
+        "md",
+        220.0,
+        pal,
+        |mut v| { v.text("m", "Master", txt_st) },
+        |mut v| { v.text("d", "Detail", txt_st) },
+    )
+}
+
+test "draw_master_detail lays out fixed master, hairline divider, and filling detail" {
+    let scene = ui.Scene.open<TestMsg>(64u64, 721.0, 480.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let _ = scene.step_with(ShellTestState {}, mut sh, tx, draw_master_detail_fixture)
+
+    let md = ui.Id.root().child("md")
+    let .Some(m) = scene.rect_of(md.child("master")) else { assert false; return }
+    let .Some(div) = scene.rect_of(md.child("divider")) else { assert false; return }
+    let .Some(d) = scene.rect_of(md.child("detail")) else { assert false; return }
+    assert approx(m.w, 220.0, 0.5)
+    assert approx(div.w, 1.0, 0.5)
+    assert approx(d.w, 500.0, 0.5)
+}
+
+// ---------------------------------------------------------------------------
+// Modal & Sheet Overlay Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_modal_fixture(s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let lbl_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+        v.text("under", "Background", lbl_st)
+        if s.modal_open {
+            draw_modal(mut v, "dlg", "Quick Jump", 360.0, pal, .DismissModal) { mut v =>
+                let btn_st = v.style(bloodstained_themes.btn_style(pal, .Primary))
+                v.button_box("inner-btn", "Open", .Fill, .Fixed { pt: 32.0 }, btn_st, .CardInsideClick)
+            }
+        }
+    }
+}
+
+test "draw_modal backdrop click, close button, and escape dismiss without dismissing on card clicks" {
+    let scene = ui.Scene.open<TestMsg>(96u64, 800.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState { modal_open: true }
+
+    let _ = scene.step_with(st, mut sh, tx, draw_modal_fixture)
+    let dlg = ui.Id.root().child("root").child("dlg")
+    let card_id = dlg.child("center").child("card")
+    let inner_btn = card_id.child("body").child("inner-btn")
+    let close_btn = card_id.child("header").child("close")
+
+    // Clicking inside the modal card button triggers CardInsideClick and keeps modal open
+    let .Some(ib) = scene.rect_of(inner_btn) else { assert false; return }
+    scene.input_with(mut st, .Down { x: ib.x + ib.w * 0.5, y: ib.y + ib.h * 0.5 }, draw_modal_fixture, on_test_msg)
+    scene.input_with(mut st, .Up { x: ib.x + ib.w * 0.5, y: ib.y + ib.h * 0.5 }, draw_modal_fixture, on_test_msg)
+    assert st.card_clicks == 1u64
+    assert st.modal_open
+    assert st.dismissed_count == 0u64
+
+    // Clicking the dimmed backdrop outside the centered card dismisses the modal
+    scene.input_with(mut st, .Down { x: 16.0, y: 16.0 }, draw_modal_fixture, on_test_msg)
+    scene.input_with(mut st, .Up { x: 16.0, y: 16.0 }, draw_modal_fixture, on_test_msg)
+    assert !st.modal_open
+    assert st.dismissed_count == 1u64
+
+    // Re-open and dismiss via close button
+    st.modal_open = true
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_modal_fixture)
+    scene.input_with(mut st, .Activate { id: close_btn }, draw_modal_fixture, on_test_msg)
+    assert !st.modal_open
+    assert st.dismissed_count == 2u64
+
+    // Re-open and dismiss via Escape
+    st.modal_open = true
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_modal_fixture)
+    scene.input_with(mut st, .Key { key: .Escape, mods: ui.Mods {} }, draw_modal_fixture, on_test_msg)
+    assert !st.modal_open
+    assert st.dismissed_count == 3u64
+}
+
+priv fn draw_sheet_fixture(s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.StudyLamp)
+    draw_sheet(mut v, "sheet", "Filters", s.sheet_side, 220.0, pal, .DismissModal) { mut v =>
+        let txt_st = v.style(ui.Style { color: .Some(pal.ink), ..ui.Style.plain() })
+        v.text("msg", "Sheet body", txt_st)
+    }
+}
+
+test "draw_sheet anchors bottom and right and dismisses on backdrop click" {
+    let scene = ui.Scene.open<TestMsg>(96u64, 800.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState { modal_open: true, sheet_side: .Bottom }
+
+    let _ = scene.step_with(st, mut sh, tx, draw_sheet_fixture)
+    let panel = ui.Id.root().child("sheet").child("anchor").child("sheet")
+    let .Some(pb) = scene.rect_of(panel) else { assert false; return }
+    assert approx(pb.h, 220.0, 0.5)
+    assert approx(pb.y + pb.h, 600.0, 0.5)
+
+    // Backdrop click in upper area dismisses bottom sheet
+    scene.input_with(mut st, .Down { x: 400.0, y: 40.0 }, draw_sheet_fixture, on_test_msg)
+    scene.input_with(mut st, .Up { x: 400.0, y: 40.0 }, draw_sheet_fixture, on_test_msg)
+    assert st.dismissed_count == 1u64
+
+    // Right-side sheet anchors to right edge
+    st.sheet_side = .Right
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_sheet_fixture)
+    let .Some(pr) = scene.rect_of(panel) else { assert false; return }
+    assert approx(pr.w, 220.0, 0.5)
+    assert approx(pr.x + pr.w, 800.0, 0.5)
+}
+
+// ---------------------------------------------------------------------------
+// Popup Menu Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_menu_fixture(_s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.OpenCodeDark)
+    let items: [MenuItemSpec<TestMsg>; 4] = [
+        MenuItemSpec { key: "open", label: "Open File", shortcut: "⌘O", danger: false, disabled: false, separator_after: true, on_select: .MenuAction { id: 1u64 } },
+        MenuItemSpec { key: "dup", label: "Duplicate", shortcut: "⌘D", danger: false, disabled: true, separator_after: true, on_select: .MenuAction { id: 2u64 } },
+        MenuItemSpec { key: "rename", label: "Rename", shortcut: "", danger: false, disabled: false, separator_after: false, on_select: .MenuAction { id: 3u64 } },
+        MenuItemSpec { key: "del", label: "Delete", shortcut: "⌫", danger: true, disabled: false, separator_after: false, on_select: .MenuAction { id: 4u64 } },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_popup_menu(mut v, "menu", 240.0, items, pal)
+    }
+}
+
+test "draw_popup_menu activates enabled items, skips disabled items, and handles multiple separators" {
+    let scene = ui.Scene.open<TestMsg>(96u64, 400.0, 400.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState {}
+
+    let _ = scene.step_with(st, mut sh, tx, draw_menu_fixture)
+    let menu_id = ui.Id.root().child("root").child("menu")
+    let open_btn = menu_id.child("open").child("row").child("btn")
+    let del_btn = menu_id.child("del").child("row").child("btn")
+    let dup_row = menu_id.child("dup").child("row")
+
+    scene.input_with(mut st, .Activate { id: open_btn }, draw_menu_fixture, on_test_msg)
+    assert st.last_menu == 1u64 && st.menu_clicks == 1u64
+
+    // Disabled item has no button handler and emits no message on click
+    let .Some(dr) = scene.rect_of(dup_row) else { assert false; return }
+    scene.input_with(mut st, .Down { x: dr.x + 20.0, y: dr.y + dr.h * 0.5 }, draw_menu_fixture, on_test_msg)
+    scene.input_with(mut st, .Up { x: dr.x + 20.0, y: dr.y + dr.h * 0.5 }, draw_menu_fixture, on_test_msg)
+    assert st.menu_clicks == 1u64
+
+    scene.input_with(mut st, .Activate { id: del_btn }, draw_menu_fixture, on_test_msg)
+    assert st.last_menu == 4u64 && st.menu_clicks == 2u64
+}
+
+// ---------------------------------------------------------------------------
+// Toolbar & Tab Strip Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_toolbar_and_tabs_fixture(s: ShellTestState, mut v: ui.View<TestMsg>) {
+    let pal = bloodstained_themes.palette(.WarmPaper)
+    let tabs: [TabItemSpec<TestMsg>; 2] = [
+        TabItemSpec { key: "t0", label: "Overview", active: s.active_tab == 0u64, closable: true, on_select: .SelectTab { idx: 0u64 }, on_close: .Some(.CloseTab { idx: 0u64 }) },
+        TabItemSpec { key: "t1", label: "History", active: s.active_tab == 1u64, closable: true, on_select: .SelectTab { idx: 1u64 }, on_close: .Some(.CloseTab { idx: 1u64 }) },
+    ]
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_toolbar(
+            mut v,
+            "tb",
+            44.0,
+            pal,
+            |mut v| { v.text("l", "Left", ui.StyleId.none()) },
+            |mut v| { v.text("c", "Center", ui.StyleId.none()) },
+            |mut v| { v.text("r", "Right", ui.StyleId.none()) },
+        )
+        draw_tab_strip(mut v, "strip", tabs, s.tab_style, pal)
+    }
+}
+
+test "draw_toolbar and draw_tab_strip route tab select and close messages in Pill and Underline styles" {
+    let scene = ui.Scene.open<TestMsg>(96u64, 640.0, 240.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tx = ui.OutlineText {}
+    let st = ShellTestState { tab_style: .Pill }
+
+    let _ = scene.step_with(st, mut sh, tx, draw_toolbar_and_tabs_fixture)
+    let tb_id = ui.Id.root().child("root").child("tb")
+    let .Some(tbr) = scene.rect_of(tb_id) else { assert false; return }
+    assert approx(tbr.h, 44.0, 0.5)
+
+    let strip_id = ui.Id.root().child("root").child("strip")
+    let t1_btn = strip_id.child("tabs").child("t1").child("btn")
+    let t1_close = strip_id.child("tabs").child("t1").child("close")
+    scene.input_with(mut st, .Activate { id: t1_btn }, draw_toolbar_and_tabs_fixture, on_test_msg)
+    assert st.active_tab == 1u64
+    scene.input_with(mut st, .Activate { id: t1_close }, draw_toolbar_and_tabs_fixture, on_test_msg)
+    assert st.closed_tab == 1u64
+
+    // Underline style wraps button/close in an inner row
+    st.tab_style = .Underline
+    st.closed_tab = 999u64
+    scene.invalidate()
+    let _ = scene.step_with(st, mut sh, tx, draw_toolbar_and_tabs_fixture)
+    let u0_btn = strip_id.child("tabs").child("t0").child("inner").child("btn")
+    let u0_close = strip_id.child("tabs").child("t0").child("inner").child("close")
+    scene.input_with(mut st, .Activate { id: u0_btn }, draw_toolbar_and_tabs_fixture, on_test_msg)
+    assert st.active_tab == 0u64
+    scene.input_with(mut st, .Activate { id: u0_close }, draw_toolbar_and_tabs_fixture, on_test_msg)
+    assert st.closed_tab == 0u64
+}

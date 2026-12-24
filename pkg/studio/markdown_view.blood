@@ -1,0 +1,526 @@
+namespace bloodstained_studio
+
+/// Visual style kind for one parsed inline Markdown run.
+@derive(Copy, Eq, Hash, Show)
+pub enum MdSpanKind {
+    Plain
+    Bold
+    Italic
+    Strike
+    Code
+    Link
+}
+
+/// One parsed inline run inside a Markdown heading, paragraph, list item, or table cell.
+@derive(Eq)
+pub struct MdSpan {
+    pub text: str,
+    pub kind: MdSpanKind,
+    pub dest: str,
+}
+
+/// One parsed Markdown block ready for pure-Blood `ui.View` rendering.
+@derive(Eq)
+pub enum MdBlock {
+    Heading { level: u64, spans: Vec<MdSpan> }
+    Paragraph { spans: Vec<MdSpan>, in_quote: bool }
+    CodeBlock { language: str, code: str }
+    Quote { spans: Vec<MdSpan> }
+    ListItem { marker: str, task: md.TaskState, depth: u64, spans: Vec<MdSpan> }
+    Rule
+    TableRow { cells: Vec<str>, is_header: bool }
+}
+
+priv fn trim_ascii(s: str) -> str {
+    let bs: [u8] = s
+    let a: u64 = 0u64
+    let b: u64 = bs.len
+    while a < b && (bs[a] == ' ' || bs[a] == '\t' || bs[a] == '\r' || bs[a] == '\n') {
+        a = a + 1u64
+    }
+    while b > a && (bs[b - 1u64] == ' ' || bs[b - 1u64] == '\t' || bs[b - 1u64] == '\r' || bs[b - 1u64] == '\n') {
+        b = b - 1u64
+    }
+    std.text.from_utf8_lossy(bs[a..b])
+}
+
+priv fn push_md_span(mut out: Vec<MdSpan>, move text: str, kind: MdSpanKind, move dest: str) {
+    if text.is_empty() {
+        return
+    }
+    // Coalesce adjacent plain/matching spans without destinations.
+    let n: u64 = out.len()
+    if n > 0u64 && dest.is_empty() && out[n - 1u64].kind == kind && out[n - 1u64].dest.is_empty() {
+        let prev = out[n - 1u64].text.clone()
+        out[n - 1u64].text = "${prev}${text}"
+        return
+    }
+    out.push(MdSpan { text, kind, dest })
+}
+
+priv fn record_md_inline(
+    ev: md.Inline,
+    mut spans: Vec<MdSpan>,
+    mut bold_depth: u64,
+    mut em_depth: u64,
+    mut del_depth: u64,
+    mut link_depth: u64,
+    mut cur_dest: str,
+) {
+    match ev {
+        .Text { text } => {
+            let s = std.text.from_utf8_lossy(text)
+            let kind: MdSpanKind = if link_depth > 0u64 {
+                .Link
+            } else if bold_depth > 0u64 {
+                .Bold
+            } else if em_depth > 0u64 {
+                .Italic
+            } else if del_depth > 0u64 {
+                .Strike
+            } else {
+                .Plain
+            }
+            let d = if link_depth > 0u64 { cur_dest.clone() } else { "" }
+            push_md_span(mut spans, move s, kind, move d)
+        },
+        .Code { text } => {
+            let s = std.text.from_utf8_lossy(text)
+            push_md_span(mut spans, move s, .Code, "")
+        },
+        .Autolink { text, .. } => {
+            let s = std.text.from_utf8_lossy(text)
+            let d = s.clone()
+            push_md_span(mut spans, move s, .Link, move d)
+        },
+        .Html { text } => {
+            let s = std.text.from_utf8_lossy(text)
+            push_md_span(mut spans, move s, .Plain, "")
+        },
+        .Open { tag } => {
+            match tag {
+                .Strong => { bold_depth = bold_depth + 1u64 },
+                .Em => { em_depth = em_depth + 1u64 },
+                .Del => { del_depth = del_depth + 1u64 },
+            }
+        },
+        .Close { tag } => {
+            match tag {
+                .Strong => { if bold_depth > 0u64 { bold_depth = bold_depth - 1u64 } },
+                .Em => { if em_depth > 0u64 { em_depth = em_depth - 1u64 } },
+                .Del => { if del_depth > 0u64 { del_depth = del_depth - 1u64 } },
+            }
+        },
+        .Link { dest, .. } => {
+            link_depth = link_depth + 1u64
+            cur_dest = std.text.from_utf8_lossy(dest)
+        },
+        .EndLink => {
+            if link_depth > 0u64 { link_depth = link_depth - 1u64 }
+            if link_depth == 0u64 { cur_dest = "" }
+        },
+        .Image { .. } => {},
+        .EndImage => {},
+        .Break { kind } => {
+            match kind {
+                .Soft => { push_md_span(mut spans, " ", .Plain, "") },
+                .Hard => { push_md_span(mut spans, "\n", .Plain, "") },
+            }
+        },
+    }
+}
+
+priv fn parse_inline_spans(mut inl: md.Inlines, raw: [u8], is_cell: bool) -> Vec<MdSpan> {
+    let spans: Vec<MdSpan> = Vec.new<MdSpan>()
+    let bold_depth: u64 = 0u64
+    let em_depth: u64 = 0u64
+    let del_depth: u64 = 0u64
+    let link_depth: u64 = 0u64
+    let cur_dest: str = ""
+
+    if is_cell {
+        inl.parse_cell(raw, |ev| {
+            record_md_inline(ev, mut spans, mut bold_depth, mut em_depth, mut del_depth, mut link_depth, mut cur_dest)
+        })
+    } else {
+        inl.parse(raw, |ev| {
+            record_md_inline(ev, mut spans, mut bold_depth, mut em_depth, mut del_depth, mut link_depth, mut cur_dest)
+        })
+    }
+    spans
+}
+
+priv fn trim_trailing_newline(s: str) -> str {
+    let bs: [u8] = s
+    let n: u64 = bs.len
+    if n > 0u64 && bs[n - 1u64] == '\n' {
+        n = n - 1u64
+    }
+    if n > 0u64 && bs[n - 1u64] == '\r' {
+        n = n - 1u64
+    }
+    std.text.from_utf8_lossy(bs[0u64..n])
+}
+
+/// Parses a Markdown document using Blood's `md` GFM event parser into a flat list of `MdBlock`s.
+pub fn parse_markdown(source: str) -> Vec<MdBlock> {
+    let blocks: Vec<MdBlock> = Vec.new<MdBlock>()
+    let quote_depth: u64 = 0u64
+    let list_depth: u64 = 0u64
+    let pending_marker: str = ""
+    let pending_task: md.TaskState = .None
+    let have_item_marker: bool = false
+    let row_buf: Vec<md.Span> = Vec.new<md.Span>()
+
+    md.parse_events(source, .Gfm, |batch, mut inl| {
+        let data: [u8] = batch.text
+        for i in 0u64..batch.events.len {
+            let ev: md.Block = batch.events[i]
+            match ev {
+                .Quote { count } => {
+                    quote_depth = quote_depth + count
+                },
+                .EndQuote { count } => {
+                    if quote_depth >= count { quote_depth = quote_depth - count } else { quote_depth = 0u64 }
+                },
+                .Item { kind, position, task } => {
+                    if position is .First { .. } {
+                        list_depth = list_depth + 1u64
+                    }
+                    pending_marker = match kind {
+                        .Bullet => "•",
+                        .Ordered { start } => "${start}.",
+                    }
+                    pending_task = task
+                    have_item_marker = true
+                },
+                .EndItem => {
+                    have_item_marker = false
+                    pending_marker = ""
+                    pending_task = .None
+                },
+                .EndList { count, .. } => {
+                    if list_depth >= count { list_depth = list_depth - count } else { list_depth = 0u64 }
+                    have_item_marker = false
+                    pending_marker = ""
+                    pending_task = .None
+                },
+                .Heading { level, text } => {
+                    let spans = parse_inline_spans(mut inl, text.slice(data), false)
+                    blocks.push(MdBlock.Heading { level, spans })
+                },
+                .Para { text, .. } => {
+                    let spans = parse_inline_spans(mut inl, text.slice(data), false)
+                    if have_item_marker {
+                        let d: u64 = if list_depth > 0u64 { list_depth - 1u64 } else { 0u64 }
+                        blocks.push(MdBlock.ListItem {
+                            marker: pending_marker.clone(),
+                            task: pending_task,
+                            depth: d,
+                            spans,
+                        })
+                        have_item_marker = false
+                    } else if quote_depth > 0u64 {
+                        blocks.push(MdBlock.Quote { spans })
+                    } else {
+                        blocks.push(MdBlock.Paragraph { spans, in_quote: false })
+                    }
+                },
+                .Rule => {
+                    blocks.push(MdBlock.Rule)
+                },
+                .Code { info, text } => {
+                    let lang = trim_ascii(std.text.from_utf8_lossy(info.slice(data)))
+                    let code = trim_trailing_newline(std.text.from_utf8_lossy(text.slice(data)))
+                    blocks.push(MdBlock.CodeBlock { language: lang, code })
+                },
+                .Raw { text } => {
+                    let raw_txt = trim_trailing_newline(std.text.from_utf8_lossy(text.slice(data)))
+                    if !raw_txt.is_empty() {
+                        let spans: Vec<MdSpan> = Vec.new<MdSpan>()
+                        spans.push(MdSpan { text: raw_txt, kind: .Plain, dest: "" })
+                        blocks.push(MdBlock.Paragraph { spans, in_quote: quote_depth > 0u64 })
+                    }
+                },
+                .Table { text, layout } => {
+                    let tdata: [u8] = text.slice(data)
+                    let hdr_cells: Vec<str> = Vec.new<str>()
+                    for ci in layout.start..layout.end {
+                        if ci < batch.columns.len {
+                            let cspan = batch.columns[ci].cell
+                            let cspans = parse_inline_spans(mut inl, cspan.slice(tdata), true)
+                            let cell_txt = flatten_md_spans(cspans)
+                            hdr_cells.push(cell_txt)
+                        }
+                    }
+                    if !hdr_cells.is_empty() {
+                        blocks.push(MdBlock.TableRow { cells: hdr_cells, is_header: true })
+                    }
+                    let pos: u64 = layout.body
+                    while pos < tdata.len {
+                        let nl = std.bytes.find_byte(tdata, pos, tdata.len, '\n')
+                        let line_end: u64 = if nl > pos && tdata[nl - 1u64] == '\r' { nl - 1u64 } else { nl }
+                        if line_end > pos {
+                            md.split_table_row(tdata[pos..line_end], mut row_buf)
+                            let cells: Vec<str> = Vec.new<str>()
+                            for cs in row_buf {
+                                let cspans = parse_inline_spans(mut inl, cs.slice(tdata[pos..line_end]), true)
+                                cells.push(flatten_md_spans(cspans))
+                            }
+                            if !cells.is_empty() {
+                                blocks.push(MdBlock.TableRow { cells, is_header: false })
+                            }
+                        }
+                        pos = if nl < tdata.len { nl + 1u64 } else { tdata.len }
+                    }
+                },
+            }
+        }
+    })
+    blocks
+}
+
+priv fn flatten_md_spans(spans: Vec<MdSpan>) -> str {
+    let out = std.bytes.Bytes.new()
+    for sp in spans {
+        out.push_str(sp.text)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn heading_role(level: u64) -> bloodstained_themes.TypeRole {
+    match level {
+        1u64 => .Title,
+        2u64 => .Heading,
+        3u64 => .Subheading,
+        4u64 => .BodyBold,
+        5u64 => .SmBold,
+        _ => .XsBold,
+    }
+}
+
+priv fn draw_md_inline_row<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spans: [MdSpan],
+    base_role: bloodstained_themes.TypeRole,
+    base_color: ui.Color,
+    pal: bloodstained_themes.Palette,
+) {
+    if spans.len == 1u64 && spans[0u64].kind is .Plain {
+        let txt_st = v.style(ui.Style {
+            color: .Some(base_color),
+            font: bloodstained_themes.font_for(base_role),
+            ..ui.Style.plain()
+        })
+        v.text(key, spans[0u64].text, txt_st)
+        return
+    }
+    let code_chip_st = v.style(ui.Style {
+        pad: ui.Insets.xy(5.0, 1.0),
+        radius: bloodstained_themes.R_XS,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 0.75,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule_subtle),
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let code_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let plain_st = v.style(ui.Style {
+        color: .Some(base_color),
+        font: bloodstained_themes.font_for(base_role),
+        ..ui.Style.plain()
+    })
+    let bold_st = v.style(ui.Style {
+        color: .Some(base_color),
+        font: bloodstained_themes.font_for(if base_role is .Title || base_role is .Heading { base_role } else { .BodyBold }),
+        ..ui.Style.plain()
+    })
+    let muted_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(base_role),
+        ..ui.Style.plain()
+    })
+    let link_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }, |mut v| {
+        for si in 0u64..spans.len {
+            let sp = spans[si]
+            match sp.kind {
+                .Plain => { v.text_box("p_${si}", sp.text, .Hug, .Hug, plain_st) },
+                .Bold => { v.text_box("b_${si}", sp.text, .Hug, .Hug, bold_st) },
+                .Italic => { v.text_box("i_${si}", sp.text, .Hug, .Hug, muted_st) },
+                .Strike => { v.text_box("d_${si}", sp.text, .Hug, .Hug, muted_st) },
+                .Code => {
+                    v.row("c_${si}", ui.Box { w: .Hug, h: .Hug, align: .Center, style: code_chip_st }, |mut v| {
+                        v.text_box("code", sp.text, .Hug, .Hug, code_txt_st)
+                    })
+                },
+                .Link => { v.text_box("a_${si}", sp.text, .Hug, .Hug, link_st) },
+            }
+        }
+    })
+}
+
+/// Renders Markdown `source` cleanly using Blood's `md` parser and `bloodstained_themes.Palette`.
+/// Supports headings, paragraphs with inline emphasis/code/links, fenced code blocks (surface fill + mono),
+/// blockquotes (accent left bar), bullet/ordered/task lists, horizontal rules, and GFM tables.
+pub fn draw_markdown<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    source: str,
+    pal: bloodstained_themes.Palette,
+) {
+    let blocks = parse_markdown(source)
+
+    let code_box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 10.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule),
+        color: .Some(pal.ink),
+        ..ui.Style.plain()
+    })
+    let code_lang_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xxs),
+        ..ui.Style.plain()
+    })
+    let code_line_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let quote_box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 8.0),
+        radius: bloodstained_themes.R_XS,
+        bg: .Some(bloodstained_themes.with_alpha(pal.accent, if pal.is_dark { 0.08 } else { 0.05 })),
+        ..ui.Style.plain()
+    })
+    let quote_bar_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let marker_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let tbl_hdr_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        bg: .Some(pal.elevated),
+        border_w: 0.75,
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let tbl_row_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0),
+        bg: .Some(pal.surface),
+        border_w: 0.75,
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let tbl_hdr_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let tbl_cell_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        for bi in 0u64..blocks.len() {
+            let blk = blocks[bi]
+            match blk {
+                .Heading { level, spans } => {
+                    let role = heading_role(level)
+                    v.col_ix(bi, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                        draw_md_inline_row(mut v, "h", spans.view_of(), role, pal.ink, pal)
+                        if level <= 2u64 {
+                            bloodstained_kit.draw_divider(mut v, "rule", pal)
+                        }
+                    })
+                },
+                .Paragraph { spans, .. } => {
+                    v.col_ix(bi, ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                        draw_md_inline_row(mut v, "p", spans.view_of(), .Body, pal.ink, pal)
+                    })
+                },
+                .CodeBlock { language, code } => {
+                    v.col_ix(bi, ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: code_box_st }, |mut v| {
+                        if !language.is_empty() {
+                            v.row("lang_bar", ui.Box { w: .Fill, h: .Hug, justify: .Start, align: .Center }, |mut v| {
+                                v.text("lang", language, code_lang_st)
+                            })
+                        }
+                        let lines = std.text.split(code, "\n")
+                        for li in 0u64..lines.len() {
+                            let ln = lines[li]
+                            let display_ln = if ln.is_empty() { " " } else { ln }
+                            v.text("cl_${li}", display_ln, code_line_st)
+                        }
+                    })
+                },
+                .Quote { spans } => {
+                    v.row_ix(bi, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start, style: quote_box_st }, |mut v| {
+                        v.rect("bar", ui.Box.fixed(3.0, 22.0).with_style(quote_bar_st))
+                        v.col("body", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                            draw_md_inline_row(mut v, "q", spans.view_of(), .Body, pal.ink_muted, pal)
+                        })
+                    })
+                },
+                .ListItem { marker, task, depth, spans } => {
+                    let indent: f32 = 8.0 + depth.to_f32() * 16.0
+                    let mark_txt: str = match task {
+                        .None => marker,
+                        .Unchecked => "☐",
+                        .Checked => "☑",
+                    }
+                    v.row_ix(bi, ui.Box {
+                        w: .Fill,
+                        h: .Hug,
+                        gap: 8.0,
+                        align: .Start,
+                        pad: ui.Insets.xy(indent, 0.0),
+                    }, |mut v| {
+                        v.text_box("mark", mark_txt, .Fixed { pt: 18.0 }, .Hug, marker_st)
+                        v.col("item_body", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                            draw_md_inline_row(mut v, "txt", spans.view_of(), .Body, pal.ink, pal)
+                        })
+                    })
+                },
+                .Rule => {
+                    bloodstained_kit.draw_divider(mut v, "hr_${bi}", pal)
+                },
+                .TableRow { cells, is_header } => {
+                    let rst = if is_header { tbl_hdr_st } else { tbl_row_st }
+                    let tst = if is_header { tbl_hdr_txt_st } else { tbl_cell_txt_st }
+                    v.row_ix(bi, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: rst }, |mut v| {
+                        for ci in 0u64..cells.len() {
+                            v.text_box("c_${ci}", cells[ci], .Fill, .Hug, tst)
+                        }
+                    })
+                },
+            }
+        }
+    })
+}

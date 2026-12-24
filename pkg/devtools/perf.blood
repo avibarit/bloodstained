@@ -1,0 +1,196 @@
+/// Pure-Blood rolling frame-time monitor and HUD pill overlay for `bloodstained_devtools`.
+namespace bloodstained_devtools
+
+/// Default sample capacity of `PerfMonitor` (2 seconds at 60 FPS).
+pub const DEFAULT_PERF_SAMPLES: u64 = 120u64
+
+/// Fixed-capacity rolling ring buffer of frame durations in milliseconds.
+pub struct PerfMonitor {
+    samples: Vec<f32>
+    cap: u64
+    head: u64
+    count: u64
+}
+
+/// Creates a `PerfMonitor` retaining up to `DEFAULT_PERF_SAMPLES` (120) frame samples.
+pub fn PerfMonitor.new() -> PerfMonitor {
+    PerfMonitor.with_capacity(DEFAULT_PERF_SAMPLES)
+}
+
+/// Creates a `PerfMonitor` retaining up to `cap` samples (clamped to at least 1).
+pub fn PerfMonitor.with_capacity(cap: u64) -> PerfMonitor {
+    let eff = if cap == 0u64 { 1u64 } else { cap }
+    PerfMonitor {
+        samples: Vec.filled(eff, 0.0),
+        cap: eff,
+        head: 0u64,
+        count: 0u64,
+    }
+}
+
+/// Records one frame duration in milliseconds without heap allocation.
+/// Non-finite values are ignored; negative values clamp to `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.record_frame_ms(mut m: PerfMonitor, ms: f32) {
+    if !std.f32.is_finite(ms) { return }
+    let v = if ms < 0.0 { 0.0 } else { ms }
+    m.samples[m.head] = v
+    m.head = m.head + 1u64
+    if m.head >= m.cap { m.head = 0u64 }
+    if m.count < m.cap { m.count = m.count + 1u64 }
+}
+
+/// Clears all recorded samples while preserving backing capacity.
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.reset(mut m: PerfMonitor) {
+    m.head = 0u64
+    m.count = 0u64
+}
+
+/// Number of samples currently stored in the ring buffer (`<= cap`).
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.sample_count(m: PerfMonitor) -> u64 { m.count }
+
+/// Mean frame duration in milliseconds (`0.0` when empty).
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.avg_ms(m: PerfMonitor) -> f32 {
+    if m.count == 0u64 { return 0.0 }
+    let sum: f32 = 0.0
+    for i in 0u64..m.count {
+        sum = sum + m.samples[i]
+    }
+    sum / m.count.to_f32()
+}
+
+/// Minimum recorded frame duration in milliseconds (`0.0` when empty).
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.min_ms(m: PerfMonitor) -> f32 {
+    if m.count == 0u64 { return 0.0 }
+    let lo = m.samples[0u64]
+    for i in 1u64..m.count {
+        if m.samples[i] < lo { lo = m.samples[i] }
+    }
+    lo
+}
+
+/// Maximum recorded frame duration in milliseconds (`0.0` when empty).
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.max_ms(m: PerfMonitor) -> f32 {
+    if m.count == 0u64 { return 0.0 }
+    let hi = m.samples[0u64]
+    for i in 1u64..m.count {
+        if m.samples[i] > hi { hi = m.samples[i] }
+    }
+    hi
+}
+
+/// Nearest-rank 95th percentile frame duration in milliseconds (`0.0` when empty).
+pub fn PerfMonitor.p95_ms(m: PerfMonitor) -> f32 {
+    if m.count == 0u64 { return 0.0 }
+    let sorted = Vec.with_capacity<f32>(m.count)
+    for i in 0u64..m.count {
+        sorted.push(m.samples[i])
+    }
+    // Insertion sort is simple, deterministic, and fast for small rolling windows (<= 120).
+    for i in 1u64..m.count {
+        let key = sorted[i]
+        let j = i
+        while j > 0u64 && sorted[j - 1u64] > key {
+            sorted[j] = sorted[j - 1u64]
+            j = j - 1u64
+        }
+        sorted[j] = key
+    }
+    // ceil(0.95 * count) - 1 = (95 * count + 99) / 100 - 1
+    let rank = (95u64 * m.count + 99u64) / 100u64
+    let idx = if rank > 0u64 { rank - 1u64 } else { 0u64 }
+    let clamped = if idx >= m.count { m.count - 1u64 } else { idx }
+    sorted[clamped]
+}
+
+/// Effective frames per second derived from `avg_ms()` (`0.0` when empty or zero).
+@budget(max_heap_allocs: 0)
+pub fn PerfMonitor.fps(m: PerfMonitor) -> f32 {
+    let avg = m.avg_ms()
+    if avg > 0.0 { 1000.0 / avg } else { 0.0 }
+}
+
+/// Screen corner placement for `draw_perf_overlay`.
+@derive(Eq, Show, Copy)
+pub enum OverlayCorner {
+    TopRight
+    BottomRight
+}
+
+/// Renders a compact translucent HUD pill showing `FPS`, `avg ms`, and `p95 ms`.
+/// Uses `overlay: true, blocks_input: false` and alignment so it tracks resizes without
+/// calling `View.width()`/`View.height()`.
+pub fn draw_perf_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    monitor: PerfMonitor,
+    corner: OverlayCorner,
+) {
+    let wrap_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: false,
+        pad: ui.Insets.all(10.0),
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(20u8, 22u8, 27u8, 0.88)),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(72u8, 79u8, 92u8, 0.82)),
+        corners: ui.CornerShape.Capsule,
+        pad: ui.Insets.xy(10.0, 5.0),
+        overlay: true,
+        blocks_input: false,
+    })
+    let fps_val = monitor.fps()
+    let avg_val = monitor.avg_ms()
+    let p95_val = monitor.p95_ms()
+
+    let fps_color = if monitor.sample_count() == 0u64 {
+        ui.Color.srgb(176u8, 184u8, 198u8, 1.0)
+    } else if fps_val >= 55.0 {
+        ui.Color.srgb(112u8, 220u8, 146u8, 1.0)
+    } else if fps_val >= 30.0 {
+        ui.Color.srgb(245u8, 198u8, 92u8, 1.0)
+    } else {
+        ui.Color.srgb(240u8, 112u8, 112u8, 1.0)
+    }
+    let fps_st = v.style(ui.Style {
+        color: .Some(fps_color),
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO),
+    })
+    let metric_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(214u8, 220u8, 230u8, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO),
+    })
+    let sep_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(106u8, 114u8, 130u8, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO),
+    })
+
+    let v_justify: ui.Justify = match corner {
+        .TopRight => ui.Justify.Start
+        .BottomRight => ui.Justify.End
+    }
+
+    let fps_text = fmt_fixed1(fps_val)
+    fps_text.push(" FPS")
+    let avg_text = "avg "
+    avg_text.push(fmt_fixed1(avg_val))
+    avg_text.push("ms")
+    let p95_text = "p95 "
+    p95_text.push(fmt_fixed1(p95_val))
+    p95_text.push("ms")
+
+    v.col("devtools_perf_wrap", ui.Box { style: wrap_st, w: .Fill, h: .Fill, align: ui.Align.End, justify: v_justify }) { mut v =>
+        v.row("devtools_perf_pill", ui.Box { style: pill_st, w: .Hug, h: .Hug, gap: 6.0, align: ui.Align.Center }) { mut v =>
+            v.text("fps", fps_text, fps_st)
+            v.text("s1", "|", sep_st)
+            v.text("avg", avg_text, metric_st)
+            v.text("s2", "|", sep_st)
+            v.text("p95", p95_text, metric_st)
+        }
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "bloodstained_i18n"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodstained_core", source: .Path { path: "../core" } }
+    ]
+}

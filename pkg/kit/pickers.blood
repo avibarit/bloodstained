@@ -1,0 +1,951 @@
+namespace bloodstained_kit
+
+// ---------------------------------------------------------------------------
+// 1. ColorPicker
+// ---------------------------------------------------------------------------
+
+/// Named color swatch descriptor (`hex` is packed `0xRRGGBB`).
+@derive(Eq)
+pub struct ColorSwatch {
+    pub label: str,
+    pub hex: u32,
+}
+
+/// Extracts `(r, g, b)` byte channels from a packed `0xRRGGBB` color integer.
+@budget(max_heap_allocs: 0)
+pub fn rgb_hex_channels(hex: u32) -> (u8, u8, u8) {
+    let r: u8 = ((hex >> 16u32) & 0xFFu32).to_u8()
+    let g: u8 = ((hex >> 8u32) & 0xFFu32).to_u8()
+    let b: u8 = (hex & 0xFFu32).to_u8()
+    (r, g, b)
+}
+
+/// Packs `(r, g, b)` byte channels into a `0xRRGGBB` integer.
+@budget(max_heap_allocs: 0)
+pub fn pack_rgb_hex(r: u8, g: u8, b: u8) -> u32 {
+    (r.to_u32() << 16u32) | (g.to_u32() << 8u32) | b.to_u32()
+}
+
+priv fn picker_hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 55u8 + n }
+}
+
+/// Formats a packed `0xRRGGBB` integer directly as uppercase `"#RRGGBB"` without gamma conversion.
+pub fn format_hex_rgb(hex: u32) -> str {
+    let (r, g, b) = rgb_hex_channels(hex)
+    let buf = std.bytes.Bytes.with_capacity(7u64)
+    buf.push_byte(35u8)
+    buf.push_byte(picker_hex_nibble(r >> 4u8))
+    buf.push_byte(picker_hex_nibble(r & 0x0Fu8))
+    buf.push_byte(picker_hex_nibble(g >> 4u8))
+    buf.push_byte(picker_hex_nibble(g & 0x0Fu8))
+    buf.push_byte(picker_hex_nibble(b >> 4u8))
+    buf.push_byte(picker_hex_nibble(b & 0x0Fu8))
+    try { buf.to_str()? } catch { std.Malformed { .. } => "#000000" }
+}
+
+priv fn step_u8_clamped(val: u8, delta: i32) -> u8 {
+    let next = val.to_i32() + delta
+    if next < 0 {
+        0u8
+    } else if next > 255 {
+        255u8
+    } else {
+        next.to_u8()
+    }
+}
+
+priv fn draw_rgb_channel_stepper<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    chan_label: str,
+    dot_col: ui.Color,
+    val: u8,
+    pal: bloodstained_themes.Palette,
+    move on_dec: Msg,
+    move on_inc: Msg,
+) {
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 2.5),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let dot_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(dot_col),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+        v.row("chan", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            v.rect("dot", ui.Box.fixed(8.0, 8.0).with_style(dot_st))
+            v.text("lbl", chan_label, lbl_st)
+        })
+        v.row("ctrl", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: wrap_st }, |mut v| {
+            draw_icon_btn(mut v, "dec", ICON_MINUS, "", .Ghost, pal, 11.0, move on_dec)
+            v.row("val_box", ui.Box { w: .Fixed { pt: 32.0 }, h: .Hug, align: .Center, justify: .Center }, |mut v| {
+                v.text("val", "${val}", val_st)
+            })
+            draw_icon_btn(mut v, "inc", ICON_PLUS, "", .Ghost, pal, 11.0, move on_inc)
+        })
+    })
+}
+
+/// Renders a swatch-grid color picker with selected ring, RGB channel `-`/`+` steppers,
+/// and live preview swatch + `#RRGGBB` mono hex readout.
+pub fn draw_color_picker<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    selected_hex: u32,
+    swatches: [ColorSwatch],
+    pal: bloodstained_themes.Palette,
+    on_change: |u32| -> Msg,
+) {
+    let clean_hex = selected_hex & 0xFFFFFFu32
+    let (r, g, b) = rgb_hex_channels(clean_hex)
+    let hex_str = format_hex_rgb(clean_hex)
+    let preview_col = bloodstained_themes.rgb(clean_hex)
+
+    let matched_label: str = loop (i: u64 = 0u64) {
+        if i >= swatches.len() { break "" }
+        if (swatches[i].hex & 0xFFFFFFu32) == clean_hex { break swatches[i].label }
+        continue(i + 1u64)
+    }
+
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let preview_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(preview_col),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let hex_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let name_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let ring_sel_st = v.style(ui.Style {
+        pad: ui.Insets.all(2.0),
+        radius: bloodstained_themes.R_SM + 1.0,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 2.0,
+        border: .Some(pal.accent),
+        bg: .Some(pal.surface),
+        ..ui.Style.plain()
+    })
+    let ring_idle_st = v.style(ui.Style {
+        pad: ui.Insets.all(2.0),
+        radius: bloodstained_themes.R_SM + 1.0,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        border: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        ..ui.Style.plain()
+    })
+
+    let step_amt: i32 = 16
+    let msg_r_dec = on_change(pack_rgb_hex(step_u8_clamped(r, -step_amt), g, b))
+    let msg_r_inc = on_change(pack_rgb_hex(step_u8_clamped(r, step_amt), g, b))
+    let msg_g_dec = on_change(pack_rgb_hex(r, step_u8_clamped(g, -step_amt), b))
+    let msg_g_inc = on_change(pack_rgb_hex(r, step_u8_clamped(g, step_amt), b))
+    let msg_b_dec = on_change(pack_rgb_hex(r, g, step_u8_clamped(b, -step_amt)))
+    let msg_b_inc = on_change(pack_rgb_hex(r, g, step_u8_clamped(b, step_amt)))
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }, |mut v| {
+        // Live preview swatch + #RRGGBB mono hex readout
+        v.row("preview_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            v.rect("swatch_preview", ui.Box.fixed(30.0, 30.0).with_style(preview_st))
+            v.col("readout", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                v.text("hex", hex_str, hex_st)
+                if !matched_label.is_empty() {
+                    v.text("name", matched_label, name_st)
+                } else {
+                    v.text("name", "Custom", name_st)
+                }
+            })
+        })
+
+        // Swatch grid (6 columns)
+        if !swatches.is_empty() {
+            let cols: u64 = 6u64
+            let row_count: u64 = (swatches.len() + cols - 1u64) / cols
+            v.col("swatches", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                for row_i in 0u64..row_count {
+                    v.row_ix(row_i, ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                        for col_i in 0u64..cols {
+                            let idx = row_i * cols + col_i
+                            if idx < swatches.len() {
+                                let sw_hex = swatches[idx].hex & 0xFFFFFFu32
+                                let is_sel = sw_hex == clean_hex
+                                let r_st = if is_sel { ring_sel_st } else { ring_idle_st }
+                                let fill_st = v.style(ui.Style {
+                                    radius: bloodstained_themes.R_XS,
+                                    squircle: true,
+                                    corners: ui.CornerShape.Squircle,
+                                    border_w: 0.5,
+                                    bg: .Some(bloodstained_themes.rgb(sw_hex)),
+                                    border: .Some(bloodstained_themes.with_alpha(pal.ink, 0.16)),
+                                    ..ui.Style.plain()
+                                })
+                                let click_msg = on_change(sw_hex)
+                                v.row_ix(col_i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, style: r_st }, |mut v| {
+                                    v.on_click(move click_msg)
+                                    v.rect("chip", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, style: fill_st })
+                                })
+                            } else {
+                                v.row_ix(col_i, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }, |_v| {})
+                            }
+                        }
+                    })
+                }
+            })
+        }
+
+        draw_divider(mut v, "rule", pal)
+
+        // RGB channel steppers
+        v.col("channels", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            draw_rgb_channel_stepper(mut v, "r", "R", bloodstained_themes.rgb(0xE05252u32), r, pal, move msg_r_dec, move msg_r_inc)
+            draw_rgb_channel_stepper(mut v, "g", "G", bloodstained_themes.rgb(0x3B9E6Au32), g, pal, move msg_g_dec, move msg_g_inc)
+            draw_rgb_channel_stepper(mut v, "b", "B", bloodstained_themes.rgb(0x4C89E8u32), b, pal, move msg_b_dec, move msg_b_inc)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 2. DatePicker
+// ---------------------------------------------------------------------------
+
+/// Gregorian calendar date (`month` is 1..=12, `day` is 1..=31).
+@derive(Copy, Eq, Hash, Show)
+pub struct CalendarDate {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+}
+
+/// Returns true if `year` is a Gregorian leap year.
+@budget(max_heap_allocs: 0)
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+/// Returns the number of days in `(year, month)` (`month` is 1..=12; returns 0 if invalid).
+@budget(max_heap_allocs: 0)
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1u8 | 3u8 | 5u8 | 7u8 | 8u8 | 10u8 | 12u8 => 31u8,
+        4u8 | 6u8 | 9u8 | 11u8 => 30u8,
+        2u8 => if is_leap_year(year) { 29u8 } else { 28u8 },
+        _ => 0u8,
+    }
+}
+
+/// Returns the weekday of the 1st day of `(year, month)` using Sakamoto's algorithm:
+/// `0 = Sunday, 1 = Monday, ..., 6 = Saturday`.
+@budget(max_heap_allocs: 0)
+pub fn weekday_of_first(year: i32, month: u8) -> u8 {
+    if month < 1u8 || month > 12u8 {
+        return 0u8
+    }
+    let t: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let y = if month < 3u8 { year - 1 } else { year }
+    let idx = (month - 1u8).to_u64()
+    let raw = (y + y / 4 - y / 100 + y / 400 + t[idx] + 1) % 7
+    let norm = if raw < 0 { raw + 7 } else { raw }
+    norm.to_u8()
+}
+
+/// Constructs a clamped, valid `CalendarDate`.
+@budget(max_heap_allocs: 0)
+pub fn CalendarDate.new(year: i32, month: u8, day: u8) -> CalendarDate {
+    let m: u8 = if month < 1u8 { 1u8 } else if month > 12u8 { 12u8 } else { month }
+    let max_d = days_in_month(year, m)
+    let d: u8 = if day < 1u8 { 1u8 } else if day > max_d { max_d } else { day }
+    CalendarDate { year, month: m, day: d }
+}
+
+/// Steps `(year, month)` backward by one month.
+@budget(max_heap_allocs: 0)
+pub fn prev_calendar_month(year: i32, month: u8) -> (i32, u8) {
+    if month <= 1u8 {
+        (year - 1, 12u8)
+    } else {
+        (year, month - 1u8)
+    }
+}
+
+/// Steps `(year, month)` forward by one month.
+@budget(max_heap_allocs: 0)
+pub fn next_calendar_month(year: i32, month: u8) -> (i32, u8) {
+    if month >= 12u8 {
+        (year + 1, 1u8)
+    } else {
+        (year, month + 1u8)
+    }
+}
+
+/// Display name for a 1-indexed month (`1..=12`).
+@budget(max_heap_allocs: 0)
+pub fn month_name(month: u8) -> str {
+    match month {
+        1u8 => "January",
+        2u8 => "February",
+        3u8 => "March",
+        4u8 => "April",
+        5u8 => "May",
+        6u8 => "June",
+        7u8 => "July",
+        8u8 => "August",
+        9u8 => "September",
+        10u8 => "October",
+        11u8 => "November",
+        12u8 => "December",
+        _ => "Unknown",
+    }
+}
+
+/// Renders a calendar month grid with `<`/`>` month navigation buttons,
+/// `Su Mo Tu We Th Fr Sa` weekday headers, and a 7-column day grid with selected accent pill.
+pub fn draw_date_picker<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    view_year: i32,
+    view_month: u8,
+    selected: CalendarDate,
+    pal: bloodstained_themes.Palette,
+    move on_prev_month: Msg,
+    move on_next_month: Msg,
+    on_select_day: |CalendarDate| -> Msg,
+) {
+    let vm: u8 = if view_month < 1u8 { 1u8 } else if view_month > 12u8 { 12u8 } else { view_month }
+    let first_wd: u64 = weekday_of_first(view_year, vm).to_u64()
+    let dim: u64 = days_in_month(view_year, vm).to_u64()
+    let total_cells: u64 = first_wd + dim
+    let row_count: u64 = (total_cells + 6u64) / 7u64
+
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmBold),
+        ..ui.Style.plain()
+    })
+    let dow_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.XsBold),
+        ..ui.Style.plain()
+    })
+    let day_idle_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let day_sel_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(pal.accent),
+        hover_bg: .Some(pal.accent),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.accent, 0.85)),
+        ..ui.Style.plain()
+    })
+    let day_txt_idle = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    let day_txt_sel = v.style(ui.Style {
+        color: .Some(pal.accent_text),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+
+    let heading = "${month_name(vm)} ${view_year}"
+    let dow_labels: [str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }, |mut v| {
+        // Month/year navigation header
+        v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            draw_icon_btn(mut v, "prev_month", ICON_CHEVRON_LEFT, "", .Quiet, pal, 13.0, move on_prev_month)
+            v.text("month_title", heading, title_st)
+            draw_icon_btn(mut v, "next_month", ICON_CHEVRON_RIGHT, "", .Quiet, pal, 13.0, move on_next_month)
+        })
+
+        // Weekday header row
+        v.row("dow_row", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+            for col_i in 0u64..7u64 {
+                v.row_ix(col_i, ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, |mut v| {
+                    v.text("dow", dow_labels[col_i], dow_st)
+                })
+            }
+        })
+
+        // 7-column day grid
+        v.col("days", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            for row_i in 0u64..row_count {
+                v.row_ix(row_i, ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                    for col_i in 0u64..7u64 {
+                        let cell_idx = row_i * 7u64 + col_i
+                        if cell_idx < first_wd || cell_idx >= total_cells {
+                            v.row_ix(col_i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 } }, |_v| {})
+                        } else {
+                            let day_u8: u8 = (cell_idx - first_wd + 1u64).to_u8()
+                            let is_sel = selected.year == view_year && selected.month == vm && selected.day == day_u8
+                            let cell_st = if is_sel { day_sel_st } else { day_idle_st }
+                            let txt_st = if is_sel { day_txt_sel } else { day_txt_idle }
+                            let d_msg = on_select_day(CalendarDate { year: view_year, month: vm, day: day_u8 })
+                            v.row_ix(col_i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: cell_st }, |mut v| {
+                                v.on_click(move d_msg)
+                                v.text("d", "${day_u8}", txt_st)
+                            })
+                        }
+                    }
+                })
+            }
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 3. RangeSlider
+// ---------------------------------------------------------------------------
+
+priv fn format_range_num(val: f32, step: f32) -> str {
+    let whole_step = std.f32.abs(step - std.f32.floor(step)) < 0.001
+    let whole_val = std.f32.abs(val - std.f32.floor(val)) < 0.001
+    if whole_step && whole_val {
+        let iv = if val >= 0.0 { (val + 0.5).to_i32() } else { (val - 0.5).to_i32() }
+        return "${iv}"
+    }
+    let scaled = if val >= 0.0 { (val * 10.0 + 0.5).to_i32() } else { (val * 10.0 - 0.5).to_i32() }
+    let neg = scaled < 0
+    let abs_s = if neg { -scaled } else { scaled }
+    let int_part = abs_s / 10
+    let frac_part = abs_s % 10
+    if neg {
+        "-${int_part}.${frac_part}"
+    } else {
+        "${int_part}.${frac_part}"
+    }
+}
+
+priv fn draw_bound_stepper<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    bound_label: str,
+    val_text: str,
+    pal: bloodstained_themes.Palette,
+    move on_dec: Msg,
+    move on_inc: Msg,
+) {
+    let shell_st = v.style(ui.Style {
+        pad: ui.Insets.xy(4.0, 2.5),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.elevated),
+        border: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoXs),
+        ..ui.Style.plain()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        v.text("lbl", bound_label, lbl_st)
+        v.row("ctrl", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center, style: shell_st }, |mut v| {
+            draw_icon_btn(mut v, "dec", ICON_MINUS, "", .Ghost, pal, 11.0, move on_dec)
+            v.row("val_box", ui.Box { w: .Fixed { pt: 36.0 }, h: .Hug, align: .Center, justify: .Center }, |mut v| {
+                v.text("val", val_text, val_st)
+            })
+            draw_icon_btn(mut v, "inc", ICON_PLUS, "", .Ghost, pal, 11.0, move on_inc)
+        })
+    })
+}
+
+/// Renders a dual-value (`low`, `high` in `min..max`) range slider track with active
+/// highlighted fill between `low` and `high`, `-`/`+` step controls, and tabular-mono readout.
+pub fn draw_range_slider<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    low: f32,
+    high: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    pal: bloodstained_themes.Palette,
+    on_change: |f32, f32| -> Msg,
+) {
+    let lo_bound = if std.f32.is_finite(min) { min } else { 0.0 }
+    let hi_bound = if std.f32.is_finite(max) && max > lo_bound { max } else { lo_bound + 1.0 }
+    let step_val = if std.f32.is_finite(step) && step > 0.0 { step } else { 1.0 }
+    let span = hi_bound - lo_bound
+
+    let raw_lo = std.f32.clamp(if std.f32.is_finite(low) { low } else { lo_bound }, lo_bound, hi_bound)
+    let raw_hi = std.f32.clamp(if std.f32.is_finite(high) { high } else { hi_bound }, lo_bound, hi_bound)
+    let cur_lo = if raw_lo <= raw_hi { raw_lo } else { raw_hi }
+    let cur_hi = if raw_lo <= raw_hi { raw_hi } else { raw_lo }
+
+    let t_lo: f32 = std.f32.clamp((cur_lo - lo_bound) / span, 0.0, 1.0)
+    let t_hi: f32 = std.f32.clamp((cur_hi - lo_bound) / span, 0.0, 1.0)
+
+    let next_lo_dec = std.f32.clamp(cur_lo - step_val, lo_bound, cur_hi)
+    let next_lo_inc = std.f32.clamp(cur_lo + step_val, lo_bound, cur_hi)
+    let next_hi_dec = std.f32.clamp(cur_hi - step_val, cur_lo, hi_bound)
+    let next_hi_inc = std.f32.clamp(cur_hi + step_val, cur_lo, hi_bound)
+
+    let msg_lo_dec = on_change(next_lo_dec, cur_hi)
+    let msg_lo_inc = on_change(next_lo_inc, cur_hi)
+    let msg_hi_dec = on_change(cur_lo, next_hi_dec)
+    let msg_hi_inc = on_change(cur_lo, next_hi_inc)
+
+    let lo_txt = format_range_num(cur_lo, step_val)
+    let hi_txt = format_range_num(cur_hi, step_val)
+    let readout = "${lo_txt} – ${hi_txt}"
+
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets.all(12.0),
+        radius: bloodstained_themes.R_MD,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let readout_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+
+    let track_w: f32 = 220.0
+    let track_h: f32 = 24.0
+    let thumb_r: f32 = 7.0
+    let pad_x: f32 = thumb_r + 2.0
+    let usable_w: f32 = track_w - pad_x * 2.0
+    let cy: f32 = track_h * 0.5
+    let x_start: f32 = pad_x
+    let x_end: f32 = pad_x + usable_w
+    let x_lo: f32 = pad_x + usable_w * t_lo
+    let x_hi: f32 = pad_x + usable_w * t_hi
+    let track_bg = pal.btn_quiet
+    let track_bd = pal.rule
+    let accent = pal.accent
+    let thumb_fill = pal.surface
+    let tau: f32 = 6.283185307179586
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }, |mut v| {
+        // Header: label + tabular-mono readout
+        v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, |mut v| {
+            if !label.is_empty() {
+                v.text("label", label, lbl_st)
+            } else {
+                v.spacer("sp", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 })
+            }
+            v.text("readout", readout, readout_st)
+        })
+
+        // Dual-value track canvas with active highlighted span & circular thumbs
+        v.canvas_static("track", ui.Size { w: track_w, h: track_h }, |mut c| {
+            let base_st = ui.canvas.StrokeStyle { width: 6.0, ink: track_bg, caps: ui.CAP_ROUND }
+            let rim_st = ui.canvas.StrokeStyle { width: 7.0, ink: track_bd, caps: ui.CAP_ROUND }
+            let fill_st = ui.canvas.StrokeStyle { width: 6.0, ink: accent, caps: ui.CAP_ROUND }
+            let thumb_ring = ui.canvas.StrokeStyle { width: 2.5, ink: accent, caps: ui.CAP_ROUND }
+            let thumb_inner = ui.canvas.StrokeStyle { width: 9.0, ink: thumb_fill, caps: ui.CAP_ROUND }
+
+            c.line(ui.canvas.Pt.new(x_start, cy), ui.canvas.Pt.new(x_end, cy), rim_st)
+            c.line(ui.canvas.Pt.new(x_start, cy), ui.canvas.Pt.new(x_end, cy), base_st)
+            c.line(ui.canvas.Pt.new(x_lo, cy), ui.canvas.Pt.new(x_hi, cy), fill_st)
+
+            // Low thumb
+            c.line(ui.canvas.Pt.new(x_lo, cy), ui.canvas.Pt.new(x_lo + 0.01, cy), thumb_inner)
+            c.arc(ui.canvas.Pt.new(x_lo, cy), thumb_r, 0.0, tau, thumb_ring)
+
+            // High thumb
+            c.line(ui.canvas.Pt.new(x_hi, cy), ui.canvas.Pt.new(x_hi + 0.01, cy), thumb_inner)
+            c.arc(ui.canvas.Pt.new(x_hi, cy), thumb_r, 0.0, tau, thumb_ring)
+        })
+
+        // Low / High step controls
+        v.row("steppers", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+            draw_bound_stepper(mut v, "low", "Min", lo_txt, pal, move msg_lo_dec, move msg_lo_inc)
+            draw_bound_stepper(mut v, "high", "Max", hi_txt, pal, move msg_hi_dec, move msg_hi_inc)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 4. Combobox
+// ---------------------------------------------------------------------------
+
+/// Selectable item entry for `draw_combobox`.
+@derive(Eq)
+pub struct ComboboxOption {
+    pub id: str,
+    pub label: str,
+    pub detail: str,
+}
+
+priv fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn contains_ci(hay: str, needle: str) -> bool {
+    let n_len = needle.len()
+    if n_len == 0u64 {
+        return true
+    }
+    let h_len = hay.len()
+    if n_len > h_len {
+        return false
+    }
+    let limit = h_len - n_len + 1u64
+    for i in 0u64..limit {
+        let matched: bool = loop (j: u64 = 0u64) {
+            if j >= n_len { break true }
+            if ascii_lower(hay.byte(i + j)) != ascii_lower(needle.byte(j)) { break false }
+            continue(j + 1u64)
+        }
+        if matched {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns original option indices whose `label`, `detail`, or `id` contains `query`
+/// (ASCII case-insensitive substring match). An empty query matches all options.
+pub fn filter_combobox_indices(options: [ComboboxOption], query: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0u64..options.len() {
+        let opt = options[i]
+        if query.is_empty()
+            || contains_ci(opt.label, query)
+            || contains_ci(opt.detail, query)
+            || contains_ci(opt.id, query)
+        {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Renders a combobox combining `bloodstained_headless.ComboboxState`, a `ui.View.field`
+/// filter input, and a filtered dropdown option list with active highlight and click selection.
+/// `on_select` receives the **original** index into `options`.
+pub fn draw_combobox<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    placeholder: str,
+    state: bloodstained_headless.ComboboxState,
+    options: [ComboboxOption],
+    selected_id: str,
+    pal: bloodstained_themes.Palette,
+    on_query: |move str| -> Msg,
+    move on_toggle: Msg,
+    on_select: |u64| -> Msg,
+) {
+    let filtered = filter_combobox_indices(options, state.query)
+    let shell_st = v.style(bloodstained_themes.input_style(pal))
+    let field_st = v.style(ui.Style {
+        font: bloodstained_themes.font_for(.Sm),
+        color: .Some(pal.ink),
+        caret_ink: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let popup_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.all(4.0),
+            radius: bloodstained_themes.R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            ..ui.Style.plain()
+        },
+        .Card,
+        pal.is_dark,
+    ))
+    let row_idle_st = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        ..ui.Style.plain()
+    })
+    let row_active_st = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        bg: .Some(pal.accent_tint),
+        hover_bg: .Some(pal.accent_tint),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.accent, 0.24)),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.Sm),
+        ..ui.Style.plain()
+    })
+    let lbl_active_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let detail_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+
+    let chev = if state.open { ICON_CHEVRON_UP } else { ICON_CHEVRON_DOWN }
+    let ph = if placeholder.is_empty() { "Select or filter..." } else { placeholder }
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+        // Filter input row
+        v.row("input_shell", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: shell_st }, |mut v| {
+            draw_svg_icon_canvas(mut v, "search_icon", ICON_SEARCH, 14.0, pal.ink_muted)
+            v.field("query", ph, state.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_st }, on_query)
+            draw_icon_btn(mut v, "toggle", chev, "", .Ghost, pal, 13.0, move on_toggle)
+        })
+
+        // Filtered dropdown option list
+        if state.open {
+            v.col("popup", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: popup_st }, |mut v| {
+                if filtered.is_empty() {
+                    v.row("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 10.0), justify: .Center, align: .Center }, |mut v| {
+                        v.text("msg", "No matching options", detail_st)
+                    })
+                } else {
+                    for f_ix in 0u64..filtered.len() {
+                        let orig_idx = filtered[f_ix]
+                        let opt = options[orig_idx]
+                        let is_active = f_ix == state.active_idx
+                        let is_selected = !selected_id.is_empty() && opt.id == selected_id
+                        let r_st = if is_active { row_active_st } else { row_idle_st }
+                        let t_st = if is_active { lbl_active_st } else { lbl_st }
+                        let sel_msg = on_select(orig_idx)
+                        v.row_ix(f_ix, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween, style: r_st }, |mut v| {
+                            v.on_click(move sel_msg)
+                            v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                                v.text("label", opt.label, t_st)
+                                if !opt.detail.is_empty() {
+                                    v.text("detail", opt.detail, detail_st)
+                                }
+                            })
+                            if is_selected {
+                                draw_svg_icon_canvas(mut v, "check", ICON_CHECK, 13.0, pal.accent)
+                            }
+                        })
+                    }
+                }
+            })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 5. ShortcutRecorder
+// ---------------------------------------------------------------------------
+
+/// Renders a recording/idle keyboard shortcut chip: shows `"Press keys..."` in accent tint
+/// when `recording` is true, or keycap chips when `binding` is non-empty, plus a clear button.
+pub fn draw_shortcut_recorder<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    binding: [str],
+    recording: bool,
+    pal: bloodstained_themes.Palette,
+    move on_toggle_record: Msg,
+    move on_clear: Msg,
+) {
+    let chip_rec_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.5,
+        bg: .Some(pal.accent_tint),
+        hover_bg: .Some(pal.accent_tint),
+        pressed_bg: .Some(bloodstained_themes.with_alpha(pal.accent, 0.24)),
+        border: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let chip_idle_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0),
+        radius: bloodstained_themes.R_SM,
+        squircle: true,
+        corners: ui.CornerShape.Squircle,
+        border_w: 1.0,
+        bg: .Some(pal.surface),
+        hover_bg: .Some(pal.hover),
+        pressed_bg: .Some(pal.press),
+        border: .Some(pal.rule),
+        ..ui.Style.plain()
+    })
+    let dot_st = v.style(ui.Style {
+        radius: bloodstained_themes.R_PILL,
+        corners: ui.CornerShape.Capsule,
+        bg: .Some(pal.accent),
+        ..ui.Style.plain()
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let rec_txt_st = v.style(ui.Style {
+        color: .Some(pal.accent),
+        font: bloodstained_themes.font_for(.SmMed),
+        ..ui.Style.plain()
+    })
+    let empty_txt_st = v.style(ui.Style {
+        color: .Some(pal.ink_muted),
+        font: bloodstained_themes.font_for(.Xs),
+        ..ui.Style.plain()
+    })
+
+    let chip_st = if recording { chip_rec_st } else { chip_idle_st }
+    let show_clear = recording || !binding.is_empty()
+
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, justify: .SpaceBetween }, |mut v| {
+        if !label.is_empty() {
+            v.text("label", label, lbl_st)
+        }
+        v.row("controls", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            v.row("chip", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: chip_st }, |mut v| {
+                v.on_click(move on_toggle_record)
+                if recording {
+                    v.rect("rec_dot", ui.Box.fixed(7.0, 7.0).with_style(dot_st))
+                    v.text("rec_prompt", "Press keys...", rec_txt_st)
+                } else if binding.is_empty() {
+                    v.text("placeholder", "Record shortcut", empty_txt_st)
+                } else {
+                    for i in 0u64..binding.len() {
+                        draw_keycap(mut v, "k_${i}", binding[i], pal)
+                    }
+                }
+            })
+            if show_clear {
+                draw_icon_btn(mut v, "clear", ICON_X, "", .Ghost, pal, 12.0, move on_clear)
+            }
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 6. ZoomPanControls
+// ---------------------------------------------------------------------------
+
+/// Renders a compact `-` / `100%` / `+` / `Reset` zoom toolbar over `bloodstained_headless.ZoomPanState`.
+pub fn draw_zoom_pan_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: bloodstained_headless.ZoomPanState,
+    pal: bloodstained_themes.Palette,
+    move on_zoom_out: Msg,
+    move on_zoom_in: Msg,
+    move on_reset: Msg,
+) {
+    let raw_pct = (state.scale * 100.0 + 0.5).to_i32()
+    let pct = if raw_pct < 1 { 1 } else { raw_pct }
+    let pct_text = "${pct}%"
+
+    let bar_st = v.style(bloodstained_themes.apply_shadow(
+        ui.Style {
+            pad: ui.Insets.xy(6.0, 4.0),
+            radius: bloodstained_themes.R_MD,
+            squircle: true,
+            corners: ui.CornerShape.Squircle,
+            border_w: 1.0,
+            bg: .Some(pal.surface),
+            border: .Some(pal.rule),
+            ..ui.Style.plain()
+        },
+        .Subtle,
+        pal.is_dark,
+    ))
+    let pct_st = v.style(ui.Style {
+        color: .Some(pal.ink),
+        font: bloodstained_themes.font_for(.MonoSm),
+        ..ui.Style.plain()
+    })
+    let vrule_st = v.style(ui.Style {
+        bg: .Some(pal.rule_subtle),
+        ..ui.Style.plain()
+    })
+
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, style: bar_st }, |mut v| {
+        draw_icon_btn(mut v, "zoom_out", ICON_MINUS, "", .Quiet, pal, 13.0, move on_zoom_out)
+        v.row("pct_box", ui.Box { w: .Fixed { pt: 48.0 }, h: .Hug, align: .Center, justify: .Center }, |mut v| {
+            v.text("pct", pct_text, pct_st)
+        })
+        draw_icon_btn(mut v, "zoom_in", ICON_PLUS, "", .Quiet, pal, 13.0, move on_zoom_in)
+        v.rect("sep", ui.Box.fixed(1.0, 18.0).with_style(vrule_st))
+        draw_icon_btn(mut v, "reset", ICON_ROTATE_CCW, "Reset", .Ghost, pal, 12.0, move on_reset)
+    })
+}

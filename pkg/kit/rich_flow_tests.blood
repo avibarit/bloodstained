@@ -1,0 +1,20 @@
+namespace bloodstained_kit
+
+test "figurine_san maps leading piece letters once" {
+    assert figurine_san("Nf3") == "♘ f3"
+    assert figurine_san("Qxd5+") == "♕ xd5+"
+    assert figurine_san("e4") == "e4"
+    assert figurine_san("34.Be4!") == "34.♗ e4!"
+    assert figurine_san("Nf3 Nc6") == "♘ f3 Nc6"
+}
+
+test "rich flow item constructors populate fields" {
+    let m = flow_move("Nf3", "!", " +0.4", 3u64, true, true, false)
+    assert m.kind == .Move
+    assert m.move_idx == 3u64 && m.is_mainline && m.has_tick && !m.is_active
+    assert m.text == "Nf3" && m.annotation == "!" && m.eval == " +0.4"
+    let w = flow_word("hello", true, false)
+    assert w.kind == .Word && w.bold && !w.italic
+    let b = flow_break()
+    assert b.kind == .Break
+}

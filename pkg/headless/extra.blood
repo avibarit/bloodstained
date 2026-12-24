@@ -1,0 +1,601 @@
+namespace bloodstained_headless
+
+// ---------------------------------------------------------------------------
+// SortableState — drag-to-reorder list state machine
+// ---------------------------------------------------------------------------
+
+/// Drag-to-reorder state machine for sortable lists and strips.
+/// Tracks the source index (`from_idx`) and current drop-target slot (`over_idx`).
+@derive(Copy, Eq)
+pub struct SortableState {
+    pub dragging: bool,
+    pub from_idx: u64,
+    pub over_idx: u64,
+    pub count: u64,
+}
+
+pub fn SortableState.new(count: u64) -> SortableState {
+    SortableState {
+        dragging: false,
+        from_idx: 0,
+        over_idx: 0,
+        count,
+    }
+}
+
+/// Begins a reorder drag starting at item `idx`.
+/// Ignored if `count == 0` or `idx >= count`.
+pub fn SortableState.begin(mut s: SortableState, idx: u64) {
+    if s.count == 0 || idx >= s.count {
+        return
+    }
+    s.dragging = true
+    s.from_idx = idx
+    s.over_idx = idx
+}
+
+/// Updates the hovered drop slot while dragging, clamped to `0..count`.
+pub fn SortableState.hover(mut s: SortableState, idx: u64) {
+    if !s.dragging || s.count == 0 {
+        return
+    }
+    let last = s.count - 1
+    s.over_idx = if idx > last { last } else { idx }
+}
+
+/// Finishes the current drag and resets to idle.
+/// Returns `Some((from_idx, over_idx))` when the item moved to a different slot,
+/// or `None` if idle or dropped onto its original slot.
+pub fn SortableState.commit(mut s: SortableState) -> Option<(u64, u64)> {
+    if !s.dragging {
+        return .None
+    }
+    let from = s.from_idx
+    let to = s.over_idx
+    let count = s.count
+    s.dragging = false
+    s.from_idx = 0
+    s.over_idx = 0
+    if count == 0 || from >= count || to >= count || from == to {
+        .None
+    } else {
+        .Some((from, to))
+    }
+}
+
+/// Cancels any in-progress reorder drag without committing.
+pub fn SortableState.cancel(mut s: SortableState) {
+    s.dragging = false
+    s.from_idx = 0
+    s.over_idx = 0
+}
+
+/// Maps a visual slot to the original item index under the current drag preview.
+/// Matches removing `from_idx` and inserting it at `over_idx`.
+pub fn SortableState.preview_index(s: SortableState, visual_slot: u64) -> u64 {
+    if !s.dragging || s.count == 0 || visual_slot >= s.count {
+        return visual_slot
+    }
+    if s.from_idx >= s.count || s.over_idx >= s.count || s.from_idx == s.over_idx {
+        return visual_slot
+    }
+    if visual_slot == s.over_idx {
+        return s.from_idx
+    }
+    if s.from_idx < s.over_idx {
+        if visual_slot >= s.from_idx && visual_slot < s.over_idx {
+            visual_slot + 1
+        } else {
+            visual_slot
+        }
+    } else {
+        if visual_slot > s.over_idx && visual_slot <= s.from_idx {
+            visual_slot - 1
+        } else {
+            visual_slot
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SwipePhase & SwipeRowState — horizontal swipe-to-reveal row actions
+// ---------------------------------------------------------------------------
+
+/// Settled or active phase of a swipeable list row.
+@derive(Copy, Eq)
+pub enum SwipePhase {
+    Closed,
+    RevealedLeft,
+    RevealedRight,
+    Swiping,
+}
+
+/// Horizontal swipe-action row state.
+/// Positive `offset_x` reveals the left tray (`[0, left_width]`);
+/// negative `offset_x` reveals the right tray (`[-right_width, 0]`).
+@derive(Copy, Eq)
+pub struct SwipeRowState {
+    pub phase: SwipePhase,
+    pub offset_x: f32,
+    pub left_width: f32,
+    pub right_width: f32,
+    pub threshold: f32,
+}
+
+priv const SWIPE_FLICK_VELOCITY: f32 = 300.0
+
+pub fn SwipeRowState.new(left_width: f32, right_width: f32, threshold: f32) -> SwipeRowState {
+    SwipeRowState {
+        phase: .Closed,
+        offset_x: 0.0,
+        left_width: std.f32.max(0.0, left_width),
+        right_width: std.f32.max(0.0, right_width),
+        threshold: std.f32.max(0.0, threshold),
+    }
+}
+
+/// Applies an incremental horizontal drag delta, clamping to `[-right_width, left_width]`.
+pub fn SwipeRowState.drag_move(mut s: SwipeRowState, dx: f32) {
+    if !std.f32.is_finite(dx) {
+        return
+    }
+    s.offset_x = std.f32.clamp(s.offset_x + dx, -s.right_width, s.left_width)
+    s.phase = .Swiping
+}
+
+/// Settles the row after pointer release using either a strong horizontal flick
+/// velocity or crossing `threshold`.
+pub fn SwipeRowState.drag_end(mut s: SwipeRowState, velocity_x: f32) {
+    if std.f32.is_finite(velocity_x) && velocity_x >= SWIPE_FLICK_VELOCITY {
+        if s.offset_x < 0.0 {
+            s.phase = .Closed
+            s.offset_x = 0.0
+        } else if s.left_width > 0.0 {
+            s.phase = .RevealedLeft
+            s.offset_x = s.left_width
+        } else {
+            s.phase = .Closed
+            s.offset_x = 0.0
+        }
+        return
+    }
+    if std.f32.is_finite(velocity_x) && velocity_x <= -SWIPE_FLICK_VELOCITY {
+        if s.offset_x > 0.0 {
+            s.phase = .Closed
+            s.offset_x = 0.0
+        } else if s.right_width > 0.0 {
+            s.phase = .RevealedRight
+            s.offset_x = -s.right_width
+        } else {
+            s.phase = .Closed
+            s.offset_x = 0.0
+        }
+        return
+    }
+    if s.left_width > 0.0 && s.offset_x > 0.0 && s.offset_x >= s.threshold {
+        s.phase = .RevealedLeft
+        s.offset_x = s.left_width
+    } else if s.right_width > 0.0 && s.offset_x < 0.0 && s.offset_x <= -s.threshold {
+        s.phase = .RevealedRight
+        s.offset_x = -s.right_width
+    } else {
+        s.phase = .Closed
+        s.offset_x = 0.0
+    }
+}
+
+/// Immediately closes any revealed swipe tray.
+pub fn SwipeRowState.close(mut s: SwipeRowState) {
+    s.phase = .Closed
+    s.offset_x = 0.0
+}
+
+// ---------------------------------------------------------------------------
+// NumberFieldState — bounded numeric stepper & text-commit state machine
+// ---------------------------------------------------------------------------
+
+/// Headless numeric input state with min/max clamping, step increments,
+/// text parsing/commit, and fixed-precision formatting.
+@derive(Copy, Eq)
+pub struct NumberFieldState {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub precision: u8,
+}
+
+priv fn clamp_precision(precision: u8) -> u8 {
+    if precision > 18 { 18 } else { precision }
+}
+
+pub fn NumberFieldState.new(
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    precision: u8,
+) -> NumberFieldState {
+    let raw_lo = if std.f64.is_nan(min) { 0.0 } else { min }
+    let raw_hi = if std.f64.is_nan(max) { raw_lo } else { max }
+    let lo = std.f64.min(raw_lo, raw_hi)
+    let hi = std.f64.max(raw_lo, raw_hi)
+    let clean_step = if std.f64.is_finite(step) && step > 0.0 { step } else { 1.0 }
+    let clamped_val = if std.f64.is_nan(value) { lo } else { std.f64.clamp(value, lo, hi) }
+    NumberFieldState {
+        value: clamped_val,
+        min: lo,
+        max: hi,
+        step: clean_step,
+        precision: clamp_precision(precision),
+    }
+}
+
+/// Sets `value`, ignoring NaN and clamping finite/infinite values to `[min, max]`.
+pub fn NumberFieldState.set(mut n: NumberFieldState, v: f64) {
+    if std.f64.is_nan(v) {
+        return
+    }
+    let lo = std.f64.min(n.min, n.max)
+    let hi = std.f64.max(n.min, n.max)
+    n.value = std.f64.clamp(v, lo, hi)
+}
+
+/// Adds `step * mult` to `value`, ignoring non-finite multipliers.
+pub fn NumberFieldState.step_by(mut n: NumberFieldState, mult: f64) {
+    if !std.f64.is_finite(mult) {
+        return
+    }
+    n.set(n.value + n.step * mult)
+}
+
+pub fn NumberFieldState.increment(mut n: NumberFieldState) {
+    n.step_by(1.0)
+}
+
+pub fn NumberFieldState.decrement(mut n: NumberFieldState) {
+    n.step_by(-1.0)
+}
+
+/// Parses trimmed text as a finite `f64`, clamps to `[min, max]`, and updates `value`.
+/// Returns `false` without mutating `value` if parsing fails or yields NaN/Infinity.
+pub fn NumberFieldState.commit_text(mut n: NumberFieldState, raw: str) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let parsed = try {
+        std.num.parse_f64(trimmed)?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    if !std.f64.is_finite(parsed) {
+        return false
+    }
+    n.set(parsed)
+    true
+}
+
+/// Formats `value` using fixed decimal `precision` (clamped to `0..=18`).
+pub fn NumberFieldState.format_value(n: NumberFieldState) -> str {
+    let v = if n.value == 0.0 { 0.0 } else { n.value }
+    let prec = clamp_precision(n.precision)
+    std.text.fmt_f64_fixed(v, prec.to_u64())
+}
+
+// ---------------------------------------------------------------------------
+// DateTimeState — calendar date and 12h/24h time picker state machine
+// ---------------------------------------------------------------------------
+
+/// Headless calendar date and time state supporting Gregorian month rollover,
+/// leap-year day clamping, independent hour/minute wrapping, and 12h/24h formatting.
+@derive(Copy, Eq)
+pub struct DateTimeState {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub use_24h: bool,
+}
+
+priv fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+priv fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        _ => 31,
+    }
+}
+
+priv fn clamp_month(month: u8) -> u8 {
+    std.num.clamp(month, 1, 12)
+}
+
+priv fn clamp_day(year: i32, month: u8, day: u8) -> u8 {
+    std.num.clamp(day, 1, days_in_month(year, month))
+}
+
+priv fn clamp_hour(hour: u8) -> u8 {
+    if hour > 23 { 23 } else { hour }
+}
+
+priv fn clamp_minute(minute: u8) -> u8 {
+    if minute > 59 { 59 } else { minute }
+}
+
+priv fn push_two_digits(mut s: str, v: u8) {
+    if v < 10 {
+        s.push("0")
+    }
+    std.text.push_u64(mut s, v.to_u64())
+}
+
+pub fn DateTimeState.new(
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    use_24h: bool,
+) -> DateTimeState {
+    let m = clamp_month(month)
+    let d = clamp_day(year, m, day)
+    DateTimeState {
+        year,
+        month: m,
+        day: d,
+        hour: clamp_hour(hour),
+        minute: clamp_minute(minute),
+        use_24h,
+    }
+}
+
+pub fn DateTimeState.set_date(mut dt: DateTimeState, year: i32, month: u8, day: u8) {
+    let m = clamp_month(month)
+    dt.year = year
+    dt.month = m
+    dt.day = clamp_day(year, m, day)
+}
+
+pub fn DateTimeState.set_time(mut dt: DateTimeState, hour: u8, minute: u8) {
+    dt.hour = clamp_hour(hour)
+    dt.minute = clamp_minute(minute)
+}
+
+/// Advances to the next month (rolling Dec -> Jan of `year + 1`) and clamps `day`.
+pub fn DateTimeState.next_month(mut dt: DateTimeState) {
+    if dt.month >= 12 {
+        dt.year = dt.year + 1
+        dt.month = 1
+    } else {
+        dt.month = dt.month + 1
+    }
+    dt.day = clamp_day(dt.year, dt.month, dt.day)
+}
+
+/// Moves to the previous month (rolling Jan -> Dec of `year - 1`) and clamps `day`.
+pub fn DateTimeState.prev_month(mut dt: DateTimeState) {
+    if dt.month <= 1 {
+        dt.year = dt.year - 1
+        dt.month = 12
+    } else {
+        dt.month = dt.month - 1
+    }
+    dt.day = clamp_day(dt.year, dt.month, dt.day)
+}
+
+/// Increments `hour`, wrapping `23 -> 0`.
+pub fn DateTimeState.increment_hour(mut dt: DateTimeState) {
+    dt.hour = (dt.hour + 1) % 24
+}
+
+/// Increments `minute`, wrapping `59 -> 0`.
+pub fn DateTimeState.increment_minute(mut dt: DateTimeState) {
+    dt.minute = (dt.minute + 1) % 60
+}
+
+/// Toggles between AM and PM by shifting `hour` by 12 modulo 24.
+pub fn DateTimeState.toggle_ampm(mut dt: DateTimeState) {
+    dt.hour = (dt.hour + 12) % 24
+}
+
+/// Formats the current time as `"HH:MM"` (24h) or `"HH:MM AM"/"HH:MM PM"` (12h).
+pub fn DateTimeState.format_time(dt: DateTimeState) -> str {
+    let out = ""
+    if dt.use_24h {
+        push_two_digits(mut out, dt.hour)
+        out.push(":")
+        push_two_digits(mut out, dt.minute)
+    } else {
+        let is_pm = dt.hour >= 12
+        let rem = dt.hour % 12
+        let display_h = if rem == 0 { 12 } else { rem }
+        push_two_digits(mut out, display_h)
+        out.push(":")
+        push_two_digits(mut out, dt.minute)
+        out.push(if is_pm { " PM" } else { " AM" })
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// ToastKind, ToastItem & ToastQueue — bounded expiring notification queue
+// ---------------------------------------------------------------------------
+
+/// Visual severity category for toast notifications.
+@derive(Copy, Eq)
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// A single active toast notification.
+@derive(Eq)
+pub struct ToastItem {
+    pub id: u64,
+    pub title: str,
+    pub body: str,
+    pub kind: ToastKind,
+    pub remaining_ms: u64,
+}
+
+/// Bounded queue of expiring toast notifications.
+/// Evicts the oldest item when pushing beyond `max_visible`.
+pub struct ToastQueue {
+    pub items: Vec<ToastItem>,
+    pub max_visible: u64,
+    pub next_id: u64,
+}
+
+pub fn ToastQueue.new(max_visible: u64) -> ToastQueue {
+    let cap = if max_visible == 0 { 1 } else { max_visible }
+    ToastQueue {
+        items: Vec.new<ToastItem>(),
+        max_visible: cap,
+        next_id: 1,
+    }
+}
+
+/// Enqueues a toast notification, evicting the oldest if `max_visible` is exceeded.
+/// Returns the newly assigned unique toast id.
+pub fn ToastQueue.push(
+    mut q: ToastQueue,
+    move title: str,
+    move body: str,
+    kind: ToastKind,
+    ttl_ms: u64,
+) -> u64 {
+    let id = q.next_id
+    q.next_id = q.next_id + 1
+    q.items.push(ToastItem {
+        id,
+        title,
+        body,
+        kind,
+        remaining_ms: ttl_ms,
+    })
+    let cap = if q.max_visible == 0 { 1 } else { q.max_visible }
+    while q.items.len() > cap {
+        let _ = try { q.items.remove(0)? } catch { std.NotFound { .. } => break }
+    }
+    id
+}
+
+/// Removes the toast with the given `id`, if present.
+pub fn ToastQueue.dismiss(mut q: ToastQueue, id: u64) {
+    let idx: Option<u64> = loop (i: u64 = 0) {
+        if i >= q.items.len() { break .None }
+        if q.items[i].id == id { break .Some(i) }
+        continue(i + 1)
+    }
+    if idx is .Some(i) {
+        let _ = try { q.items.remove(i)? } catch { std.NotFound { .. } => return }
+    }
+}
+
+/// Advances all toast timers by `dt_ms` and removes any expired toasts.
+pub fn ToastQueue.tick(mut q: ToastQueue, dt_ms: u64) {
+    if dt_ms == 0 {
+        return
+    }
+    loop (i: u64 = 0) {
+        if i >= q.items.len() { break }
+        if q.items[i].remaining_ms <= dt_ms {
+            let _ = try { q.items.remove(i)? } catch { std.NotFound { .. } => break }
+            continue(i)
+        } else {
+            q.items[i].remaining_ms = q.items[i].remaining_ms - dt_ms
+            continue(i + 1)
+        }
+    }
+}
+
+/// Removes all active toasts.
+pub fn ToastQueue.clear(mut q: ToastQueue) {
+    q.items.clear()
+}
+
+// ---------------------------------------------------------------------------
+// DialogGeom — movable, resizable dialog bounds clamped to viewport
+// ---------------------------------------------------------------------------
+
+/// Geometry state for a movable, resizable dialog window clamped within a viewport.
+@derive(Copy, Eq)
+pub struct DialogGeom {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub min_w: f32,
+    pub min_h: f32,
+}
+
+/// Constructs a dialog centered in a `(vw, vh)` viewport, clamped to viewport
+/// bounds and honoring `min_w`/`min_h` (capped at viewport size when smaller).
+pub fn DialogGeom.centered(
+    vw: f32,
+    vh: f32,
+    w: f32,
+    h: f32,
+    min_w: f32,
+    min_h: f32,
+) -> DialogGeom {
+    let v_w = std.f32.max(0.0, vw)
+    let v_h = std.f32.max(0.0, vh)
+    let mn_w = std.f32.max(0.0, min_w)
+    let mn_h = std.f32.max(0.0, min_h)
+    let eff_min_w = std.f32.min(mn_w, v_w)
+    let eff_min_h = std.f32.min(mn_h, v_h)
+    let cw = std.f32.clamp(w, eff_min_w, v_w)
+    let ch = std.f32.clamp(h, eff_min_h, v_h)
+    let cx = std.f32.max(0.0, (v_w - cw) * 0.5)
+    let cy = std.f32.max(0.0, (v_h - ch) * 0.5)
+    DialogGeom {
+        x: cx,
+        y: cy,
+        w: cw,
+        h: ch,
+        min_w: mn_w,
+        min_h: mn_h,
+    }
+}
+
+/// Moves the dialog by `(dx, dy)` and clamps cleanly inside `(vw, vh)`.
+pub fn DialogGeom.move_by(mut g: DialogGeom, dx: f32, dy: f32, vw: f32, vh: f32) {
+    let v_w = std.f32.max(0.0, vw)
+    let v_h = std.f32.max(0.0, vh)
+    let mn_w = std.f32.max(0.0, g.min_w)
+    let mn_h = std.f32.max(0.0, g.min_h)
+    let eff_min_w = std.f32.min(mn_w, v_w)
+    let eff_min_h = std.f32.min(mn_h, v_h)
+    g.w = std.f32.clamp(g.w, eff_min_w, v_w)
+    g.h = std.f32.clamp(g.h, eff_min_h, v_h)
+    let next_x = if std.f32.is_finite(dx) { g.x + dx } else { g.x }
+    let next_y = if std.f32.is_finite(dy) { g.y + dy } else { g.y }
+    g.x = std.f32.clamp(next_x, 0.0, std.f32.max(0.0, v_w - g.w))
+    g.y = std.f32.clamp(next_y, 0.0, std.f32.max(0.0, v_h - g.h))
+}
+
+/// Resizes the dialog by `(dw, dh)` from its bottom-right edge while honoring
+/// minimum dimensions and clamping within the `(vw, vh)` viewport bounds.
+pub fn DialogGeom.resize_by(mut g: DialogGeom, dw: f32, dh: f32, vw: f32, vh: f32) {
+    let v_w = std.f32.max(0.0, vw)
+    let v_h = std.f32.max(0.0, vh)
+    g.x = std.f32.clamp(g.x, 0.0, v_w)
+    g.y = std.f32.clamp(g.y, 0.0, v_h)
+    let max_w = std.f32.max(0.0, v_w - g.x)
+    let max_h = std.f32.max(0.0, v_h - g.y)
+    let eff_min_w = std.f32.min(std.f32.max(0.0, g.min_w), max_w)
+    let eff_min_h = std.f32.min(std.f32.max(0.0, g.min_h), max_h)
+    let next_w = if std.f32.is_finite(dw) { g.w + dw } else { g.w }
+    let next_h = if std.f32.is_finite(dh) { g.h + dh } else { g.h }
+    g.w = std.f32.clamp(next_w, eff_min_w, max_w)
+    g.h = std.f32.clamp(next_h, eff_min_h, max_h)
+}

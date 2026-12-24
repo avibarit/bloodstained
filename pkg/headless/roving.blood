@@ -1,0 +1,214 @@
+namespace bloodstained_headless
+
+/// Orientation hint for roving focus navigation.
+@derive(Copy, Eq)
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+/// WAI-ARIA roving tabindex focus manager for toolbars, tablists, menus, and grids.
+@derive(Copy, Eq)
+pub struct Roving {
+    pub count: u64,
+    pub active: u64,
+    pub wrap: bool,
+}
+
+pub fn Roving.new(count: u64, wrap: bool) -> Roving {
+    Roving { count, active: 0, wrap }
+}
+
+pub fn Roving.is_empty(r: Roving) -> bool {
+    r.count == 0
+}
+
+pub fn Roving.next(mut r: Roving) -> u64 {
+    if r.count == 0 {
+        r.active = 0
+        return 0
+    }
+    let last = r.count - 1
+    if r.active >= last {
+        r.active = if r.wrap { 0 } else { last }
+    } else {
+        r.active = r.active + 1
+    }
+    r.active
+}
+
+pub fn Roving.prev(mut r: Roving) -> u64 {
+    if r.count == 0 {
+        r.active = 0
+        return 0
+    }
+    let last = r.count - 1
+    let cur = if r.active > last { last } else { r.active }
+    if cur == 0 {
+        r.active = if r.wrap { last } else { 0 }
+    } else {
+        r.active = cur - 1
+    }
+    r.active
+}
+
+pub fn Roving.first(mut r: Roving) -> u64 {
+    r.active = 0
+    0
+}
+
+pub fn Roving.last(mut r: Roving) -> u64 {
+    r.active = if r.count == 0 { 0 } else { r.count - 1 }
+    r.active
+}
+
+pub fn Roving.set_count(mut r: Roving, count: u64) {
+    r.count = count
+    if count == 0 {
+        r.active = 0
+    } else if r.active >= count {
+        r.active = count - 1
+    }
+}
+
+pub fn Roving.select(mut r: Roving, idx: u64) -> u64 {
+    if r.count == 0 {
+        r.active = 0
+    } else if idx >= r.count {
+        r.active = r.count - 1
+    } else {
+        r.active = idx
+    }
+    r.active
+}
+
+/// Listbox navigation state tracking active highlight, optional selection,
+/// page up/down stepping, and wrap behavior.
+@derive(Copy, Eq)
+pub struct ListNav {
+    pub count: u64,
+    pub active: u64,
+    pub selected: Option<u64>,
+    pub page_size: u64,
+    pub wrap: bool,
+}
+
+pub fn ListNav.new(count: u64, page_size: u64, wrap: bool) -> ListNav {
+    let ps = if page_size == 0 { 1 } else { page_size }
+    ListNav { count, active: 0, selected: .None, page_size: ps, wrap }
+}
+
+pub fn ListNav.is_empty(ln: ListNav) -> bool {
+    ln.count == 0
+}
+
+pub fn ListNav.next(mut ln: ListNav) -> u64 {
+    if ln.count == 0 {
+        ln.active = 0
+        return 0
+    }
+    let last = ln.count - 1
+    if ln.active >= last {
+        ln.active = if ln.wrap { 0 } else { last }
+    } else {
+        ln.active = ln.active + 1
+    }
+    ln.active
+}
+
+pub fn ListNav.prev(mut ln: ListNav) -> u64 {
+    if ln.count == 0 {
+        ln.active = 0
+        return 0
+    }
+    let last = ln.count - 1
+    let cur = if ln.active > last { last } else { ln.active }
+    if cur == 0 {
+        ln.active = if ln.wrap { last } else { 0 }
+    } else {
+        ln.active = cur - 1
+    }
+    ln.active
+}
+
+pub fn ListNav.first(mut ln: ListNav) -> u64 {
+    ln.active = 0
+    0
+}
+
+pub fn ListNav.last(mut ln: ListNav) -> u64 {
+    ln.active = if ln.count == 0 { 0 } else { ln.count - 1 }
+    ln.active
+}
+
+pub fn ListNav.page_down(mut ln: ListNav) -> u64 {
+    if ln.count == 0 {
+        ln.active = 0
+        return 0
+    }
+    let step = if ln.page_size == 0 { 1 } else { ln.page_size }
+    let last = ln.count - 1
+    if ln.active >= last {
+        ln.active = last
+    } else if last - ln.active <= step {
+        ln.active = last
+    } else {
+        ln.active = ln.active + step
+    }
+    ln.active
+}
+
+pub fn ListNav.page_up(mut ln: ListNav) -> u64 {
+    if ln.count == 0 {
+        ln.active = 0
+        return 0
+    }
+    let step = if ln.page_size == 0 { 1 } else { ln.page_size }
+    let last = ln.count - 1
+    let cur = if ln.active > last { last } else { ln.active }
+    if cur <= step {
+        ln.active = 0
+    } else {
+        ln.active = cur - step
+    }
+    ln.active
+}
+
+pub fn ListNav.select(mut ln: ListNav, idx: u64) -> Option<u64> {
+    if ln.count == 0 {
+        ln.active = 0
+        ln.selected = .None
+        return .None
+    }
+    let clamped = if idx >= ln.count { ln.count - 1 } else { idx }
+    ln.active = clamped
+    ln.selected = .Some(clamped)
+    .Some(clamped)
+}
+
+pub fn ListNav.select_active(mut ln: ListNav) -> Option<u64> {
+    ln.select(ln.active)
+}
+
+pub fn ListNav.clear_selection(mut ln: ListNav) {
+    ln.selected = .None
+}
+
+pub fn ListNav.set_count(mut ln: ListNav, count: u64) {
+    ln.count = count
+    if count == 0 {
+        ln.active = 0
+        ln.selected = .None
+        return
+    }
+    if ln.active >= count {
+        ln.active = count - 1
+    }
+    if ln.selected is .Some(s) && s >= count {
+        ln.selected = .None
+    }
+}
+
+pub fn ListNav.set_page_size(mut ln: ListNav, page_size: u64) {
+    ln.page_size = if page_size == 0 { 1 } else { page_size }
+}
