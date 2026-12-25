@@ -24,6 +24,12 @@ pub fn math_error_message(e: math.tex.Error) -> str {
                 .MismatchedEnvironment => "Mismatched '\\begin'/'\\end' environment",
                 .UnclosedEnvironment => "Unclosed environment",
                 .UnexpectedAlignment => "Unexpected '&' alignment tab",
+                .InvalidDimension => "Invalid dimension value",
+                .InvalidColumnFormat => "Invalid column format specification",
+                .InvalidColor => "Invalid color specification",
+                .DuplicateTag => "Duplicate equation tag",
+                .InvalidMacro => "Invalid macro definition",
+                .MacroLimitExceeded => "Macro expansion limit exceeded",
             }
             "${reason} (byte ${error.offset})"
         },
@@ -99,6 +105,14 @@ priv fn paint_math_rules(
                     c.tri_solid(p0, p2, p3, ink, 0u32)
                 }
             },
+            .Line { x0, y0, x1, y1, thickness } => {
+                if !std.f32.is_finite(x0) || !std.f32.is_finite(y0) || !std.f32.is_finite(x1) || !std.f32.is_finite(y1) || !std.f32.is_finite(thickness) {
+                    continue
+                }
+                let sw = std.f32.max(0.9, thickness)
+                let st = ui.canvas.StrokeStyle { width: sw, ink, caps: ui.CAP_ROUND }
+                c.line(ui.canvas.Pt.new(pad_x + x0, baseline_y - y0), ui.canvas.Pt.new(pad_x + x1, baseline_y - y1), st)
+            },
             .Glyph { .. } => {},
             .Text { .. } => {},
         }
@@ -117,6 +131,7 @@ priv fn math_glyph_text(mbox: math.tex.MathBox, item: math.tex.PlacedItem) -> Op
             math.tex.MathBox.text_at(mbox, byte_off, byte_len)
         },
         .Rule { .. } => .None,
+        .Line { .. } => .None,
     }
 }
 
@@ -125,6 +140,7 @@ priv fn math_item_font_size(item: math.tex.PlacedItem) -> f32 {
         .Glyph { size, .. } => std.f32.max(6.0, size),
         .Text { size, .. } => std.f32.max(6.0, size),
         .Rule { .. } => 12.0,
+        .Line { .. } => 12.0,
     }
 }
 
@@ -195,6 +211,7 @@ priv fn draw_math_box<Msg: std.Clone>(
                 .Glyph { x, y, .. } => (x, y),
                 .Text { x, y, .. } => (x, y),
                 .Rule { .. } => continue,
+                .Line { .. } => continue,
             }
             let fsz = math_item_font_size(item)
             if !std.f32.is_finite(ix) || !std.f32.is_finite(iy) {
