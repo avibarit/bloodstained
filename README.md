@@ -38,7 +38,7 @@ A small set of OS-host features belong upstream in [`anomalyco/blood`](https://g
 
 ## Quick Start
 
-Requires Blood `v0.0.19+` (`blood` on `PATH`).
+Requires Blood `v0.0.22+` (`blood` on `PATH`).
 
 ```sh
 # Type-check and run all 145 tests across all 10 packages

@@ -92,15 +92,9 @@ priv fn ng_fill_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, color: ui
     if r <= 0.0 {
         return
     }
-    let segs: u32 = 10u32
-    let center = ui.canvas.Pt.new(cx, cy)
-    for i in 0u32..segs {
-        let a0 = (i.to_f32() / segs.to_f32()) * NG_TAU
-        let a1 = ((i + 1u32).to_f32() / segs.to_f32()) * NG_TAU
-        let p0 = ui.canvas.Pt.new(cx + std.f32.cos(a0) * r, cy + std.f32.sin(a0) * r)
-        let p1 = ui.canvas.Pt.new(cx + std.f32.cos(a1) * r, cy + std.f32.sin(a1) * r)
-        c.tri_solid(center, p0, p1, color, 0u32)
-    }
+    let pt = ui.canvas.Pt.new(cx, cy)
+    let st = ui.canvas.StrokeStyle { width: r * 2.0, ink: color, caps: ui.CAP_ROUND }
+    c.line(pt, pt, st)
 }
 
 priv fn ng_paint_background(mut c: ui.canvas.Ctx, cw: f32, ch: f32, pal: bloodstained_themes.Palette) {
