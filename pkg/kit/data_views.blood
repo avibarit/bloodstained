@@ -263,6 +263,7 @@ pub fn draw_search_bar<Msg: std.Clone>(
 ) {
     let shell_st = v.style(bloodstained_themes.input_style(pal))
     let field_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
         font: bloodstained_themes.font_for(.Sm),
         color: .Some(pal.ink),
         caret_ink: .Some(pal.accent),
@@ -320,6 +321,7 @@ pub fn draw_find_bar<Msg: std.Clone>(
         ..ui.Style.plain()
     })
     let field_st = v.style(ui.Style {
+        bg: .Some(pal.surface),
         font: bloodstained_themes.font_for(.Sm),
         color: .Some(pal.ink),
         caret_ink: .Some(pal.accent),
